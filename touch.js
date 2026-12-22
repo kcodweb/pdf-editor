@@ -44,8 +44,9 @@ function cancelActiveDrag() {
   if (!drag) return;
   const d = drag;
   drag = null;
-  if (['draw', 'rect', 'line'].includes(d.mode)) d.p.annots = d.p.annots.filter((a) => a !== d.a);
-  else if (d.orig) Object.assign(d.a, structuredClone(d.orig));
+  if (d.group) for (const { a, orig } of d.group) Object.assign(a, structuredClone(orig));
+  else if (['draw', 'rect', 'line', 'markup'].includes(d.mode)) d.p.annots = d.p.annots.filter((a) => a !== d.a);
+  else if (d.orig) Object.assign(d.a, { turn: 0 }, structuredClone(d.orig));
   renderOverlay(d.p);
 }
 

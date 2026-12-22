@@ -19,7 +19,7 @@ const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 const isTyping = (el) => !!(el && el.closest && el.closest('input, textarea, select, [contenteditable]'));
 
 const TOOL_HINTS = {
-  select: 'Click to select. Drag to move, drag a corner to resize, double-click text to edit. Right-click for more. Arrows nudge · Ctrl+C/V copy & paste.',
+  select: 'Click to select. Shift-click or drag a box to select several. Double-click text to edit. Right-click for more. Arrows nudge · Ctrl+C/V copy & paste.',
   edittext: 'Click a line of text in the PDF to change it, or drag across text to select and copy it. Deleting an edited line brings the original back.',
   text: 'Click on a page to add text. Click outside or press Esc to finish.',
   draw: 'Drag on a page to draw freehand.',
@@ -66,7 +66,7 @@ const state = {
   itemStyle: { fill: null, opacity: 1 }, // for new shapes, lines and drawings
   markKind: 'highlight', // or 'underline', 'strike'
   sizes: { text: 16, draw: 3, shape: 2 },
-  textStyle: { font: 'sans', bold: false, italic: false },
+  textStyle: { font: 'sans', bold: false, italic: false, align: 'left' },
   shapeKind: 'rect',
   stampKind: 'approved',
   zoom: 1.25,
@@ -96,6 +96,14 @@ const pageElOf = (id) => pagesEl.querySelector(`.page[data-id="${id}"]`);
 function selectedAnnot() {
   const s = state.selected;
   return s ? findAnnot(findPage(s.pageId), s.annotId) || null : null;
+}
+
+// Everything selected (always on one page); the first is the main one, which the style controls show.
+function selectedAnnots() {
+  const s = state.selected;
+  if (!s) return [];
+  const p = findPage(s.pageId);
+  return [s.annotId, ...(s.also || [])].map((id) => findAnnot(p, id)).filter(Boolean);
 }
 
 function svgEl(tag, attrs = {}) {
@@ -195,7 +203,7 @@ function cancelJob() {
   try { if (job.onCancel) job.onCancel(); } catch { /* best effort */ }
 }
 
-const MODALS = ['pwModal', 'sigModal', 'dlModal', 'splitModal', 'decorModal', 'imgModal', 'ocrModal', 'keysModal'];
+const MODALS = ['pwModal', 'sigModal', 'dlModal', 'splitModal', 'decorModal', 'imgModal', 'ocrModal', 'keysModal', 'linkModal'];
 const inEditor = () => document.body.dataset.view === 'editor';
 let focusBefore = null; // where keyboard focus returns when a dialog closes
 const focusable = (el) => [...el.querySelectorAll('button, input, select, textarea, a[href]')].filter((x) => !x.disabled && x.offsetParent);
@@ -237,6 +245,34 @@ function textWidth(text, a) {
   }
   measureCtx.font = fontCss(a);
   return measureCtx.measureText(text).width;
+}
+
+// Lines of a text item as drawn: wrapped when the box has a fixed width (a.w), and shifted for its
+// alignment. Used for the screen, the editor, measuring and the exported PDF alike.
+function textLayout(a) {
+  const paragraphs = a.text.replace(/\r/g, '').replace(/\t/g, '    ').split('\n');
+  const lines = (a.w ? paragraphs.flatMap((t) => wrapLine(t, a, a.w)) : paragraphs).map((text) => ({ text, w: textWidth(text, a) }));
+  const w = a.w || Math.max(...lines.map((l) => l.w), a.size * 0.5);
+  const share = { center: 0.5, right: 1 }[a.align] || 0;
+  for (const l of lines) l.x = (w - l.w) * share;
+  return { lines, w, h: lines.length * a.size * 1.2 };
+}
+function wrapLine(text, a, max) {
+  const out = [];
+  let line = '';
+  for (const part of text.split(/(\s+)/)) {
+    if (!part) continue;
+    if (textWidth(line + part, a) <= max) { line += part; continue; }
+    if (/^\s/.test(part)) { out.push(line); line = ''; continue; }
+    if (line.trim()) out.push(line.trimEnd());
+    line = '';
+    for (const ch of part) { // a word (or CJK text) longer than the box breaks anywhere
+      if (line && textWidth(line + ch, a) > max) { out.push(line); line = ''; }
+      line += ch;
+    }
+  }
+  out.push(line);
+  return out;
 }
 
 const pageDims = (p) => (p.rot % 180 ? { w: p.baseH, h: p.baseW } : { w: p.baseW, h: p.baseH });
@@ -319,9 +355,8 @@ function makeStamp() {
 function annotBounds(a) {
   switch (a.type) {
     case 'text': {
-      const lines = a.text.split('\n');
-      const w = Math.max(...lines.map((l) => textWidth(l, a)), a.size * 0.5);
-      return rotateRect({ x: a.x, y: a.y, w, h: lines.length * a.size * 1.2 }, a.angle);
+      const { w, h } = textLayout(a);
+      return rotateRect({ x: a.x, y: a.y, w, h }, a.angle);
     }
     case 'ink': {
       const xs = a.points.map((p) => p[0]);
@@ -752,9 +787,10 @@ function renderOverlay(p) {
     drawSearchHits(g, p);
     const sel = state.selected;
     if (sel && sel.pageId === p.id) {
-      const a = findAnnot(p, sel.annotId);
-      if (a) drawSelection(g, a);
+      const all = selectedAnnots();
+      for (const a of all) drawSelection(g, a, all.length === 1);
     }
+    if (drag && drag.p === p) drawDragHelpers(g, p);
     renderDecor(el.querySelector('g.decor'), p, index, state.pages.length);
   }
   renderThumbOverlay(p);
@@ -764,7 +800,8 @@ const coverEl = (c, angle) => svgEl('rect', { class: 'cover', x: c.x, y: c.y, wi
 
 function annotEl(a) {
   const wrap = svgEl('g', { 'data-aid': a.id, class: `annot annot-${a.type}` });
-  if (a.angle) wrap.setAttribute('transform', `rotate(${a.angle})`);
+  if (a.angle || a.turn) wrap.setAttribute('transform', `${turnTransform(a)} ${a.angle ? `rotate(${a.angle})` : ''}`);
+  if (a.link) wrap.append(...linkEls(a));
   if (a.opacity < 1) wrap.setAttribute('opacity', a.opacity);
   switch (a.type) {
     case 'text': {
@@ -779,8 +816,8 @@ function annotEl(a) {
         'font-weight': a.bold && !useOrig ? 700 : 400,
         'font-style': a.italic && !useOrig ? 'italic' : 'normal',
       });
-      a.text.split('\n').forEach((line, i) => {
-        const ts = svgEl('tspan', { x: a.x, y: a.y + a.size * (0.8 + 1.2 * i) });
+      textLayout(a).lines.forEach(({ text: line, x }, i) => {
+        const ts = svgEl('tspan', { x: a.x + x, y: a.y + a.size * (0.8 + 1.2 * i) });
         const shown = (useOrig ? origScreenText(info, line) : line) || ' ';
         // Lay out lines that start in Arabic/Hebrew right-to-left, as the export does.
         ts.textContent = lineIsRtl(line) ? `\u202B${shown}\u202C` : shown;
@@ -864,21 +901,20 @@ function annotEl(a) {
   return wrap;
 }
 
-function drawSelection(g, a) {
+function drawSelection(root, a, alone) {
   const z = state.zoom;
   const s = HANDLE_PX / z;
+  const g = root.appendChild(svgEl('g', { transform: turnTransform(a) || null }));
   // A small square to see, and for fingers a bigger invisible one to grab.
   const square = (cls, x, y, size, attrs) => g.appendChild(svgEl('rect', { class: cls, x: x - size / 2, y: y - size / 2, width: size, height: size, 'stroke-width': 1.5 / z, ...attrs }));
-  const handle = (x, y, end, corner) => {
-    const cls = `handle ${end ? 'end' : corner}`;
-    square(cls, x, y, 10 / z, { 'data-end': end, 'data-corner': corner });
-    if (!COARSE) return;
-    const out = corner ? s * 0.25 : 0; // reach outwards, so the item itself can still be dragged
-    square(`${cls} grab`, x + (corner?.includes('e') ? out : -out), y + (corner?.includes('s') ? out : -out), s, { 'data-end': end, 'data-corner': corner });
+  const handle = (x, y, kind, attrs, reach = [0, 0]) => {
+    square(`handle ${kind}`, x, y, 10 / z, { ...attrs, rx: kind === 'turn' ? 5 / z : null });
+    // Reaches outwards, so the item itself can still be dragged.
+    if (COARSE) square(`handle ${kind} grab`, x + reach[0] * s * 0.25, y + reach[1] * s * 0.25, s, attrs);
   };
-  if (a.type === 'line') {
-    handle(a.x1, a.y1, '1');
-    handle(a.x2, a.y2, '2');
+  if (a.type === 'line' && alone) {
+    handle(a.x1, a.y1, 'end', { 'data-end': '1' });
+    handle(a.x2, a.y2, 'end', { 'data-end': '2' });
     return;
   }
   const b = annotBounds(a);
@@ -887,10 +923,19 @@ function drawSelection(g, a) {
     class: 'sel-box', x: b.x - pad, y: b.y - pad, width: b.w + pad * 2, height: b.h + pad * 2,
     'stroke-width': 1.5 / z, 'stroke-dasharray': `${5 / z} ${3 / z}`,
   }));
-  if (a.type === 'note' || a.type === 'markup') return;
+  if (!alone || a.type === 'note' || a.type === 'markup') return;
+  if (canTurn(a)) {
+    const y = b.y - pad - (COARSE ? 34 : 24) / z;
+    g.appendChild(svgEl('path', { class: 'sel-box', d: `M${b.x + b.w / 2} ${b.y - pad}V${y}`, 'stroke-width': 1.5 / z }));
+    handle(b.x + b.w / 2, y, 'turn', { 'data-turn': '1' });
+  }
   const small = COARSE && Math.min(b.w, b.h) * z < 44; // no room for four finger-sized corners
-  for (const corner of small ? ['se'] : ['nw', 'ne', 'sw', 'se']) {
-    handle(corner.includes('e') ? b.x + b.w + pad : b.x - pad, corner.includes('s') ? b.y + b.h + pad : b.y - pad, null, corner);
+  const spots = small ? ['se'] : ['nw', 'ne', 'sw', 'se'];
+  if (a.type === 'text' && !a.angle && !a.cover) spots.push('e', ...(small ? [] : ['w'])); // text box width
+  for (const spot of spots) {
+    const rx = spot.includes('e') ? 1 : -1;
+    const ry = spot.length < 2 ? 0 : spot[0] === 's' ? 1 : -1;
+    handle(rx > 0 ? b.x + b.w + pad : b.x - pad, ry ? (ry > 0 ? b.y + b.h + pad : b.y - pad) : b.y + (small ? 0 : b.h / 2), spot, { 'data-corner': spot }, [rx, ry]);
   }
 }
 
@@ -1307,6 +1352,7 @@ function updateStyleControls() {
     $('fontFamily').value = ts.font || 'sans';
     $('btnBold').setAttribute('aria-pressed', String(!!ts.bold));
     $('btnItalic').setAttribute('aria-pressed', String(!!ts.italic));
+    document.querySelectorAll('[data-align]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.align === (ts.align || 'left'))));
   }
   $('shapeKinds').hidden = state.tool !== 'shape';
   document.querySelectorAll('[data-shape]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.shape === state.shapeKind)));
@@ -1350,7 +1396,7 @@ $('color').addEventListener('input', (e) => {
   const t = styleTarget();
   if (t.annot) {
     if (!styleSnap) styleSnap = snapshot();
-    t.annot.color = e.target.value;
+    for (const a of selectedAnnots()) if (a.color) a.color = e.target.value;
     renderOverlay(findPage(state.selected.pageId));
   } else if (colorKey() in state.colors) {
     state.colors[colorKey()] = e.target.value;
@@ -1376,7 +1422,8 @@ $('fontFamily').addEventListener('change', (e) => applyTextStyle('font', e.targe
 $('btnBold').addEventListener('click', () => applyTextStyle('bold', !textStyleTarget()?.bold));
 $('btnItalic').addEventListener('click', () => applyTextStyle('italic', !textStyleTarget()?.italic));
 // Keep focus in the text being typed when toggling bold/italic.
-for (const id of ['btnBold', 'btnItalic']) $(id).addEventListener('pointerdown', (e) => e.preventDefault());
+document.querySelectorAll('[data-align]').forEach((b) => b.addEventListener('click', () => applyTextStyle('align', b.dataset.align)));
+for (const b of [$('btnBold'), $('btnItalic'), ...document.querySelectorAll('[data-align]')]) b.addEventListener('pointerdown', (e) => e.preventDefault());
 
 document.querySelectorAll('[data-shape]').forEach((b) => b.addEventListener('click', () => {
   state.shapeKind = b.dataset.shape;
@@ -1389,13 +1436,13 @@ $('stampKind').addEventListener('change', (e) => {
 });
 
 function deleteSelected() {
-  const a = selectedAnnot();
-  if (!a) return;
+  const list = selectedAnnots();
+  if (!list.length) return;
   const p = findPage(state.selected.pageId);
   pushHistory();
-  p.annots = p.annots.filter((x) => x !== a);
+  p.annots = p.annots.filter((x) => !list.includes(x));
   setSelected(null);
-  if (a.cover) toast('Edit removed — the original text is back.');
+  if (list.some((a) => a.cover)) toast('Edit removed — the original text is back.');
 }
 
 function updateUI() {
@@ -1440,14 +1487,23 @@ function onPagePointerDown(e) {
   if (tool === 'select' || (handleEl && selectedAnnot())) {
     const sel = selectedAnnot();
     if (handleEl && sel) {
-      const mode = handleEl.dataset.end ? 'endpoint' : 'resize';
-      drag = { mode, end: handleEl.dataset.end, corner: handleEl.dataset.corner, svg, p, a: sel, start: pt, orig: structuredClone(sel), ob: annotBounds(sel), snap: snapshot(), moved: false };
+      const { end, corner, turn } = handleEl.dataset;
+      const ob = annotBounds(sel);
+      const pin = corner && OPPOSITE[corner];
+      drag = {
+        mode: end ? 'endpoint' : turn ? 'turn' : 'resize', end, corner, svg, p, a: sel, start: pt, orig: structuredClone(sel), ob,
+        pin, pinAt: pin && turnPoint(sel, ...cornerOf(ob, pin)), snap: snapshot(), moved: false,
+      };
     } else if (hit) {
-      setSelected({ pageId: p.id, annotId: hit.id });
-      drag = { mode: 'move', svg, p, a: hit, start: raw, orig: structuredClone(hit), snap: snapshot(), moved: false };
+      const picked = selectedAnnots();
+      const together = picked.includes(hit) && picked.length > 1;
+      if (e.shiftKey) { toggleSelected(p, hit); return; }
+      if (!together) setSelected({ pageId: p.id, annotId: hit.id });
+      startMove({ svg, p, a: hit, start: raw, together });
     } else {
-      setSelected(null);
-      return;
+      if (!e.shiftKey) setSelected(null);
+      if (e.pointerType === 'touch') return; // fingers scroll here
+      drag = { mode: 'marquee', svg, p, start: pt, before: e.shiftKey ? selectedAnnots() : [] };
     }
   } else if (tool === 'text') {
     if (hit && hit.type === 'text') { startEdit(p, hit, false, snapshot()); return; }
@@ -1538,14 +1594,25 @@ window.addEventListener('pointermove', (e) => {
       const dy = raw.y - drag.start.y;
       if (!drag.moved && Math.hypot(dx, dy) * state.zoom < 2) return;
       drag.moved = true;
-      translateAnnot(drag.a, drag.orig, dx, dy);
+      const s = snapMove(drag, dx, dy, e.altKey || e.ctrlKey);
+      for (const { a, orig } of drag.group) translateAnnot(a, orig, s.dx, s.dy);
       break;
     }
     case 'resize': {
-      resizeAnnot(drag.a, drag.orig, drag.ob, drag.corner, pt.x - drag.start.x, pt.y - drag.start.y, e.shiftKey);
+      const d = rotatePoint(raw.x - drag.start.x, raw.y - drag.start.y, -(drag.a.turn || 0));
+      resizeAnnot(drag.a, drag.orig, drag.ob, drag.corner, d.x, d.y, e.shiftKey);
+      if (drag.a.turn) pinCorner(drag.a, drag.pin, drag.pinAt);
       drag.moved = true;
       break;
     }
+    case 'turn':
+      drag.a.turn = turnToward(drag.ob, raw, e.shiftKey);
+      drag.moved = true;
+      break;
+    case 'marquee':
+      drag.box = { x: Math.min(pt.x, drag.start.x), y: Math.min(pt.y, drag.start.y), w: Math.abs(pt.x - drag.start.x), h: Math.abs(pt.y - drag.start.y) };
+      selectInBox(p, drag.box, drag.before);
+      break;
     case 'endpoint': {
       const { a, end } = drag;
       const other = end === '1' ? [a.x2, a.y2] : [a.x1, a.y1];
@@ -1585,14 +1652,17 @@ function endDrag() {
   const d = drag;
   drag = null;
   const drop = () => { d.p.annots = d.p.annots.filter((x) => x !== d.a); };
-  if (d.mode === 'move' || d.mode === 'resize' || d.mode === 'endpoint') {
+  if (['move', 'resize', 'endpoint', 'turn'].includes(d.mode)) {
     if (d.moved) pushHistory(d.snap);
+    else if (d.together) setSelected({ pageId: d.p.id, annotId: d.a.id }); // a plain click picks just that one
   } else if (d.mode === 'draw') {
     if (d.a.points.length === 1) {
       const [x, y] = d.a.points[0];
       d.a.points.push([x + 0.01, y]);
     }
     pushHistory(d.snap);
+  } else if (d.mode === 'marquee') {
+    updateUI();
   } else if (d.mode === 'markup') {
     if (d.a.quads.length) pushHistory(d.snap);
   } else if (d.mode === 'rect') {
@@ -1629,10 +1699,15 @@ function styleEditor(ta, a) {
     color: a.color,
     background: a.cover ? a.cover.fill : '',
   });
-  const lines = ta.value.split('\n');
-  const w = Math.max(...lines.map((l) => textWidth(l, a)));
-  ta.style.width = `${(w + a.size) * state.zoom}px`;
-  ta.style.height = `${lines.length * a.size * 1.2 * state.zoom + 2}px`;
+  const { w, h } = textLayout({ ...a, text: ta.value });
+  ta.classList.toggle('wraps', !!a.w);
+  ta.style.textAlign = a.align || 'left';
+  // Unwrapped text needs a little spare room for the next letter; keep it on the side text grows to.
+  const spare = a.w ? 0 : a.size;
+  ta.style.width = `${(w + spare) * state.zoom}px`;
+  ta.style.marginLeft = `${-spare * ({ center: 0.5, right: 1 }[a.align] || 0) * state.zoom}px`;
+  ta.style.height = `${h * state.zoom + 2}px`;
+  if (a.w && ta.scrollHeight > ta.clientHeight) ta.style.height = `${ta.scrollHeight}px`;
 }
 
 function startEdit(p, a, isNew, snap) {
@@ -1642,14 +1717,15 @@ function startEdit(p, a, isNew, snap) {
 
   const el = pageElOf(p.id);
   const corner = rotatePoint(a.x, a.y - a.size * 0.2, a.angle || 0);
-  const at = pagePoint(el, corner.x, corner.y);
+  const turned = turnPoint(a, corner.x, corner.y);
+  const at = pagePoint(el, turned.x, turned.y);
   const ta = document.createElement('textarea');
   ta.className = 'text-editor';
   ta.spellcheck = false;
   ta.value = a.text;
-  Object.assign(ta.style, { left: `${at.x}px`, top: `${at.y}px`, transform: `rotate(${p.rot + (a.angle || 0)}deg)` });
+  Object.assign(ta.style, { left: `${at.x}px`, top: `${at.y}px`, transform: `rotate(${p.rot + (a.angle || 0) + (a.turn || 0)}deg)` });
   styleEditor(ta, a);
-  ta.addEventListener('input', () => { a.text = ta.value; styleEditor(ta, a); scheduleSave(); });
+  ta.addEventListener('input', () => { keepCorner(a, 'nw', () => { a.text = ta.value; }); styleEditor(ta, a); scheduleSave(); });
   ta.addEventListener('keydown', (ev) => {
     ev.stopPropagation();
     const mod = ev.ctrlKey || ev.metaKey;
@@ -1772,41 +1848,45 @@ function closeNoteEditor({ remove = false } = {}) {
 const CLIP_MIME = 'application/x-pdf-editor';
 const CLIP_MARKER = '[PDF Editor item]';
 
-function addAnnotCopy(source, pageId, offset) {
+function addAnnotCopies(sources, pageId, offset) {
   const p = findPage(pageId);
   if (!p) return;
-  const a = structuredClone(source);
-  a.id = uid();
-  delete a.cover; // a copied text edit is just text
-  const b = annotBounds(a);
+  const copies = sources.map((source) => {
+    const a = structuredClone(source);
+    a.id = uid();
+    delete a.cover; // a copied text edit is just text
+    return a;
+  });
+  const b = unionBounds(copies);
   const dx = clamp(offset, -b.x, Math.max(-b.x, p.baseW - b.x - b.w));
   const dy = clamp(offset, -b.y, Math.max(-b.y, p.baseH - b.y - b.h));
-  translateAnnot(a, structuredClone(a), dx, dy);
+  for (const a of copies) translateAnnot(a, structuredClone(a), dx, dy);
   pushHistory();
-  p.annots.push(a);
+  p.annots.push(...copies);
   if (state.tool !== 'select') setTool('select');
-  setSelected({ pageId: p.id, annotId: a.id });
+  setSelected({ pageId: p.id, annotId: copies[0].id, also: copies.slice(1).map((a) => a.id) });
 }
 
 function duplicateSelected() {
-  const a = selectedAnnot();
-  if (a) addAnnotCopy(a, state.selected.pageId, 12);
+  const list = selectedAnnots();
+  if (list.length) addAnnotCopies(list, state.selected.pageId, 12);
 }
 
 let lastNudge = 0;
 function nudge(dx, dy) {
-  const a = selectedAnnot();
-  if (!a) return;
+  const list = selectedAnnots();
+  if (!list.length) return;
   const now = Date.now();
   if (now - lastNudge > 800) pushHistory(); // one undo step per burst of key presses
   lastNudge = now;
-  translateAnnot(a, structuredClone(a), dx, dy);
+  for (const a of list) translateAnnot(a, structuredClone(a), dx, dy);
   renderOverlay(findPage(state.selected.pageId));
 }
 
 function copySelectionTo(clipboardData) {
   const a = selectedAnnot();
-  clip = { annot: structuredClone(a), pageId: state.selected.pageId, pastes: 0, marker: a.type === 'text' || a.type === 'note' ? a.text : CLIP_MARKER };
+  const list = selectedAnnots();
+  clip = { annots: structuredClone(list), pageId: state.selected.pageId, pastes: 0, marker: list.length === 1 && (a.type === 'text' || a.type === 'note') ? a.text : CLIP_MARKER };
   clipboardData.setData('text/plain', clip.marker);
   clipboardData.setData(CLIP_MIME, a.id);
 }
@@ -1838,7 +1918,7 @@ document.addEventListener('paste', async (e) => {
     try { placeImage(await importImageFile(file), 220); } catch { toast("That image couldn't be pasted."); }
   } else if (clip && (data.types.includes(CLIP_MIME) || text === clip.marker)) {
     clip.pastes++;
-    addAnnotCopy(clip.annot, target.id, target.id === clip.pageId ? 12 * clip.pastes : 0);
+    addAnnotCopies(clip.annots, target.id, target.id === clip.pageId ? 12 * clip.pastes : 0);
   } else if (text.trim()) {
     const c = visibleCenter(target);
     const a = { id: uid(), type: 'text', x: c.x, y: c.y, text: text.replace(/\r\n?/g, '\n'), size: state.sizes.text, color: state.colors.text, ...state.textStyle };
@@ -2089,6 +2169,7 @@ document.addEventListener('keydown', (e) => {
   if (mod && key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
   else if (mod && key === 'y') { e.preventDefault(); redo(); }
   else if (mod && key === 'o') { e.preventDefault(); openPicker(); }
+  else if (mod && key === 'a' && state.pages.length) { e.preventDefault(); selectAllOnPage(); }
   else if (mod && key === 'd') { e.preventDefault(); duplicateSelected(); }
   else if (mod && (key === 'b' || key === 'i') && textStyleTarget()) {
     e.preventDefault();

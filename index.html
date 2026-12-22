@@ -226,6 +226,9 @@
     </select>
     <button id="btnBold" class="icon-btn toggle" title="Bold (Ctrl+B)" aria-pressed="false"><b>B</b></button>
     <button id="btnItalic" class="icon-btn toggle" title="Italic (Ctrl+I)" aria-pressed="false"><i>I</i></button>
+    <button class="icon-btn toggle" data-align="left" title="Align left" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 11h10M4 16h16M4 21h10"/></svg></button>
+    <button class="icon-btn toggle" data-align="center" title="Center" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 11h10M4 16h16M7 21h10"/></svg></button>
+    <button class="icon-btn toggle" data-align="right" title="Align right" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 6h16M10 11h10M4 16h16M10 21h10"/></svg></button>
   </div>
 
   <div class="group" id="markKinds" hidden>
@@ -569,6 +572,23 @@
   </form>
 </div>
 
+<!-- Link on an item -->
+<div class="modal" id="linkModal" hidden>
+  <form class="modal-card narrow" id="linkForm" role="dialog" aria-labelledby="linkTitle">
+    <h2 id="linkTitle">Link this item</h2>
+    <label class="stack-field"><span>Web address, email or page number</span>
+      <input id="linkTo" class="text-input" placeholder="example.com, me@mail.com or page 3" spellcheck="false" autocomplete="off"></label>
+    <p class="error-text small" id="linkError" hidden>Enter a web address, an email address, or a page number in this document.</p>
+    <p class="muted small">People can click it in the downloaded PDF.</p>
+    <div class="modal-actions">
+      <button type="button" class="btn link" id="linkRemove">Remove link</button>
+      <div class="spacer"></div>
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn primary">Save</button>
+    </div>
+  </form>
+</div>
+
 <!-- Keyboard shortcuts -->
 <div class="modal" id="keysModal" hidden>
   <div class="modal-card narrow" role="dialog" aria-labelledby="keysTitle">
@@ -583,7 +603,9 @@
       <dt><kbd>←</kbd> <kbd>↑</kbd> <kbd>→</kbd> <kbd>↓</kbd></dt><dd>Nudge selected item (hold <kbd>Shift</kbd> for 10×)</dd>
       <dt><kbd>Delete</kbd></dt><dd>Delete selected item</dd>
       <dt><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd></dt><dd>Bold / italic text</dd>
-      <dt><kbd>Shift</kbd> while dragging</dt><dd>Straight 45° lines, free image resizing</dd>
+      <dt><kbd>Shift</kbd>+click, <kbd>Ctrl</kbd>+<kbd>A</kbd></dt><dd>Select several items, or everything on the page</dd>
+      <dt><kbd>Shift</kbd> while dragging</dt><dd>Straight 45° lines, free image resizing, 15° turns</dd>
+      <dt><kbd>Alt</kbd> while moving</dt><dd>Place freely, without snapping to guides</dd>
       <dt><kbd>+</kbd> <kbd>−</kbd> / <kbd>Ctrl</kbd>+scroll</dt><dd>Zoom</dd>
       <dt><kbd>Page Up</kbd> <kbd>Page Down</kbd> <kbd>Home</kbd> <kbd>End</kbd></dt><dd>Move through the document</dd>
       <dt><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>P</kbd></dt><dd>Download / open / print</dd>

@@ -14,17 +14,20 @@ Free PDF tools that run entirely in your browser. Files are processed on your ow
 | Remove pages | OCR PDF | Excel → PDF | Fill PDF forms | Redact PDF |
 | Extract pages | | PDF → JPG / PNG | Annotate PDF | |
 | Organize pages | | PDF → Word | Add page numbers | |
-| Rotate PDF | | PDF → Text | Add watermark | |
-| Crop PDF | | | Compare PDF | |
+| Rotate PDF | | PDF → Excel | Add watermark | |
+| Crop PDF | | PDF → Text | Compare PDF | |
 | Pages per sheet | | | Edit PDF properties | |
 
-Batch mode (many files in, one ZIP out) works with Word → PDF, Excel → PDF, compress, PDF → JPG, PDF → Word, PDF → Text, protect, grayscale and pages per sheet.
+Batch mode (many files in, one ZIP out) works with Word → PDF, Excel → PDF, compress, PDF → JPG, PDF → Word, PDF → Excel, PDF → Text, protect, grayscale and pages per sheet.
 
 ### The editor
 
 - Edit the PDF's existing text, reusing the original font when it has the characters you type. Rotated text (90°/180°/270°) can be edited too.
 - Add text, drawings, shapes (with fill and opacity), stamps, images, comments, and signatures (draw, type or upload a photo).
 - Highlight, underline or strike through text by dragging over it.
+- Select several items at once (Shift-click or drag a box), rotate them, align them, and move them with snapping guides.
+- Text boxes wrap and can be left, center or right aligned.
+- Turn any item into a link to a website, email address or page.
 - Right-click an item or page for more: bring to front, put on every page, rotate, insert, delete.
 - Autosave: a refresh, crash or closed tab doesn't lose your work, and tools never replace the document open in the editor.
 - Print, go to a page, rename the file.
@@ -66,7 +69,7 @@ The libraries are kept in `vendor/`. Fonts in `fonts/` are open-licensed (Noto, 
 | `export.js` | Building the final PDF, split, images, compression |
 | `structure.js` | Bookmarks, links between pages, and removing leftovers from saved files |
 | `tools2.js` | Crop, pages per sheet, grayscale, metadata, Excel → PDF, compare |
-| `convert.js` | PDF ↔ Word, PDF → Text (including table detection) |
+| `convert.js` | PDF ↔ Word, PDF → Excel, PDF → Text (including table detection) |
 | `fonts.js` | Font loading, script fallback and right-to-left ordering |
 | `forms.js`, `decor.js`, `signature.js`, `secure.js` | Forms; page numbers and watermarks; signatures; passwords |
 | `native.js` | Android integration (save, share, open-with, back button) |

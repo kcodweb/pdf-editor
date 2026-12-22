@@ -17,6 +17,7 @@ const TOOL_SLUGS = {
   "word-to-pdf": "word-to-pdf",
   "pdf-to-jpg": "pdf-to-jpg",
   "pdf-to-word": "pdf-to-word",
+  "pdf-to-excel": "pdf-to-excel",
   "pdf-to-text": "pdf-to-text",
   "compare": "compare-pdf",
   "metadata": "edit-pdf-properties",

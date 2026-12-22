@@ -22,6 +22,9 @@ function loadSourceDoc(ctx, src) {
 }
 
 async function buildPdf(pages, opts = {}, ctx = createExportContext()) {
+  // Line breaks are measured with the browser's fonts, so make sure they have arrived.
+  await Promise.all(pages.flatMap((p) => p.annots).filter((a) => a.type === 'text')
+    .map((a) => document.fonts.load(fontCss(a), a.text).catch(() => {})));
   const out = await PDFDocument.create();
   out.registerFontkit(fontkit);
   const fonts = new Map();
@@ -106,6 +109,11 @@ async function buildPdf(pages, opts = {}, ctx = createExportContext()) {
     }
     added.push(page);
   }
+
+  // Links added to items.
+  pages.forEach((p, k) => {
+    for (const a of p.annots) if (a.link) addLinkAnnotation(out, added[k], p, a, added[pages.findIndex((q) => q.id === a.link.pageId)]);
+  });
 
   // Bookmarks, in page order; optionally grouped under one bookmark per file (Merge).
   const outline = [];
@@ -199,6 +207,7 @@ async function buildFinalPdf(pages, opts = {}, ctx = createExportContext()) {
         y: h - (m[1] * it.x + m[3] * it.baseline + m[5]),
         angle: angle - (it.angle || 0),
       }));
+      moveLinks(out, out.getPage(i + 1), flat, p);
       replaced.set(out.getPage(i + 1).ref, flat.ref);
       out.removePage(i + 1);
     }
@@ -209,6 +218,32 @@ async function buildFinalPdf(pages, opts = {}, ctx = createExportContext()) {
   }
   if (opts.compress && opts.compress !== 'none') await compressImages(out, opts.compress);
   return finishPdf(out);
+}
+
+// Carries the links of a page over to the picture that replaces it, except where something is covered.
+function moveLinks(out, from, to, p) {
+  const { width, height, x, y } = from.getCropBox();
+  const rotation = from.getRotation().angle % 360;
+  const { w, h } = pageDims(p);
+  const [a, b, c, d, e, f] = frameMatrix(rotation, width, height, x, y); // as displayed -> page space
+  const det = a * d - b * c;
+  const m = rotMatrix(p.rot, p.baseW, p.baseH);
+  const covered = coverRects(p).map((r) => {
+    const box = rotateRect(r, r.angle || 0);
+    const pts = [[box.x, box.y], [box.x + box.w, box.y + box.h]].map(([u, v]) => [m[0] * u + m[2] * v + m[4], h - (m[1] * u + m[3] * v + m[5])]);
+    return [Math.min(pts[0][0], pts[1][0]), Math.min(pts[0][1], pts[1][1]), Math.max(pts[0][0], pts[1][0]), Math.max(pts[0][1], pts[1][1])];
+  });
+  eachLink(from, (annot) => {
+    const rect = annot.lookup(pdfName('Rect'))?.asRectangle();
+    if (!rect) return;
+    const pts = [[rect.x, rect.y], [rect.x + rect.width, rect.y + rect.height]].map(([u, v]) => [(d * (u - e) - c * (v - f)) / det, (a * (v - f) - b * (u - e)) / det]);
+    const box = [Math.min(pts[0][0], pts[1][0]), Math.min(pts[0][1], pts[1][1]), Math.max(pts[0][0], pts[1][0]), Math.max(pts[0][1], pts[1][1])];
+    if (box[2] < 0 || box[3] < 0 || box[0] > w || box[1] > h) return;
+    if (covered.some((r) => r[0] < box[2] && r[2] > box[0] && r[1] < box[3] && r[3] > box[1])) return;
+    const copy = out.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: box, Border: [0, 0, 0], F: 4 });
+    for (const key of ['A', 'Dest']) if (annot.has(pdfName(key))) copy.set(pdfName(key), annot.get(pdfName(key)));
+    to.node.addAnnot(out.context.register(copy));
+  });
 }
 
 const isWidget = (dict) => dict instanceof PDFLib.PDFDict
@@ -382,6 +417,14 @@ async function drawAnnotations(out, page, p, fonts, images) {
       const gs = page.node.newExtGState('PwOpacity', out.context.obj({ Type: 'ExtGState', ca: a.opacity, CA: a.opacity }));
       page.pushOperators(pushGraphicsState(), PDFLib.setGraphicsState(gs));
     }
+    if (a.turn) {
+      // Clockwise about the item's middle, in this y-up frame.
+      const [cx, my] = middleOf(annotBounds(a));
+      const cy = Bh - my;
+      const c = Math.cos((a.turn * Math.PI) / 180);
+      const s = Math.sin((a.turn * Math.PI) / 180);
+      page.pushOperators(pushGraphicsState(), concatTransformationMatrix(c, -s, s, c, cx - c * cx - s * cy, cy + s * cx - c * cy));
+    }
     if (a.type === 'text') {
       if (a.angle) {
         // Draw in the text's own frame: turn by `angle` about the base origin (y-down), expressed
@@ -397,14 +440,14 @@ async function drawAnnotations(out, page, p, fonts, images) {
       }
       const orig = originalFontOnPage(page, a);
       const { file, synthItalic } = faceFile(effectiveFamily(a), a.bold, a.italic);
-      const lines = a.text.replace(/\r/g, '').replace(/\t/g, '    ').split('\n');
+      const { lines } = textLayout(a);
       for (let i = 0; i < lines.length; i++) {
         const y = Bh - (a.y + a.size * (0.8 + 1.2 * i));
         if (orig) {
-          drawWithOriginalFont(page, orig, lines[i], a.x, y, a.size, a.color);
+          drawWithOriginalFont(page, orig, lines[i].text, a.x + lines[i].x, y, a.size, a.color);
         } else {
-          await drawTextLine(out, page, fonts, lines[i], {
-            x: a.x, y, size: a.size, color: hexToRgb(a.color), file, italic: a.italic, synthItalic,
+          await drawTextLine(out, page, fonts, lines[i].text, {
+            x: a.x + lines[i].x, y, size: a.size, color: hexToRgb(a.color), file, italic: a.italic, synthItalic,
           });
         }
       }
@@ -469,10 +512,24 @@ async function drawAnnotations(out, page, p, fonts, images) {
     } else if (a.type === 'note') {
       notes.push(a);
     }
+    if (a.turn) page.pushOperators(popGraphicsState());
     if (a.opacity < 1) page.pushOperators(popGraphicsState());
   }
   page.pushOperators(popGraphicsState());
   for (const a of notes) addCommentAnnotation(out, page, a, m, Bh);
+}
+
+function addLinkAnnotation(out, page, p, a, target) {
+  const { url } = a.link;
+  if (!url && !target) return; // the page it led to is gone
+  const m = pageFrame(page, p, p.rot0 % 360);
+  const b = outerBounds(a);
+  const pts = [[b.x, p.baseH - b.y], [b.x + b.w, p.baseH - b.y - b.h]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+  const Rect = [Math.min(pts[0][0], pts[1][0]), Math.min(pts[0][1], pts[1][1]), Math.max(pts[0][0], pts[1][0]), Math.max(pts[0][1], pts[1][1])];
+  const dict = out.context.obj({ Type: 'Annot', Subtype: 'Link', Rect, Border: [0, 0, 0], F: 4 });
+  if (url) dict.set(pdfName('A'), out.context.obj({ S: 'URI', URI: PDFLib.PDFString.of(encodeURI(decodeURI(url)).replace(/[()\\]/g, (ch) => `%${ch.charCodeAt(0).toString(16)}`)) }));
+  else dict.set(pdfName('Dest'), out.context.obj([target.ref, 'Fit']));
+  page.node.addAnnot(out.context.register(dict));
 }
 
 // The original font resource, if this exported page still has it and it can draw every character.

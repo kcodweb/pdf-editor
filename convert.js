@@ -5,6 +5,7 @@
 //                 and the words are laid over it as invisible text, so the PDF stays searchable.
 //   PDF -> Word:  text lines (or OCR results) are regrouped into paragraphs and written with docx.
 //   PDF -> Text:  the same paragraphs as plain text.
+//   PDF -> Excel: tables as rows and columns, with numbers as real numbers.
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -325,6 +326,69 @@ async function pdfToText(pages) {
     parts.push([...blocks, ...turned].join('\n\n'));
   }
   return new Blob([parts.join('\n\n\f\n\n')], { type: 'text/plain;charset=utf-8' });
+}
+
+/* ---------------- PDF -> Excel ---------------- */
+
+// Turns "1,200", "$45,000.50", "(300)", "12.5%" or "1.234,56 €" into a real number with a matching
+// format, so sums work. Anything else (dates, codes like 00123, phone numbers) stays text.
+function spreadsheetCell(text) {
+  const asText = { t: 's', v: text };
+  const m = text.match(/^(\()?([-+−]?)\s*([$€£¥₹]?)\s*([-+−]?)(\d[\d.,\s\u00a0]*?)\s*([$€£¥₹%]?)(\))?$/);
+  if (!m || !!m[1] !== !!m[7] || (m[3] && m[6] && m[6] !== '%')) return asText;
+  let digits = m[5].replace(/[\s\u00a0](?=\d{3}(\D|$))/g, '');
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(digits)) digits = digits.replace(/,/g, '');
+  else if (/^\d{1,3}(\.\d{3})+,\d+$/.test(digits) || /^\d+,\d{1,2}$/.test(digits)) digits = digits.replace(/\./g, '').replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(digits) || /^0\d/.test(digits) || digits.replace('.', '').length > 15) return asText;
+  const negative = !!m[1] || /[-−]/.test(m[2] + m[4]);
+  const places = (digits.split('.')[1] || '').length;
+  const decimals = places ? `.${'0'.repeat(places)}` : '';
+  const base = `${m[5] === digits ? '0' : '#,##0'}${decimals}`;
+  let v = Number(digits) * (negative ? -1 : 1);
+  if (m[6] === '%') { v = Number((v / 100).toFixed(places + 2)); return { t: 'n', v, z: `0${decimals}%` }; }
+  const money = m[3] ? `"${m[3]}"${base}` : m[6] ? `${base} "${m[6]}"` : base;
+  return { t: 'n', v, ...(money === '0' ? {} : { z: money }) };
+}
+
+// mode: 'pages' = a sheet per page, 'one' = everything on one sheet, 'tables' = a sheet per table.
+async function pdfToXlsx(pages, { mode = 'pages' } = {}) {
+  const XLSX = await loadXlsx();
+  const sheets = [];
+  let tables = 0;
+  for (let i = 0; i < pages.length; i++) {
+    progress(`Reading page ${i + 1} of ${pages.length}…`, (i + 1) / pages.length);
+    await checkpoint();
+    const p = pages[i];
+    const rows = [];
+    for (const seg of findTables((await getLines(p)).filter((l) => !l.angle))) {
+      if (seg.table) {
+        tables++;
+        const cells = seg.table.map((row) => row.map((cell) => [...cell].sort((a, b) => a.baseline - b.baseline || a.x - b.x).map((l) => l.text.trim()).join(' ')));
+        if (mode === 'tables') sheets.push({ name: `Table ${tables}`, rows: cells });
+        else rows.push(...(rows.length ? [[]] : []), ...cells, []);
+      } else if (mode !== 'tables') {
+        rows.push(...paragraphsFromLines(seg.lines, pageDims(p).w).map((q) => [q.text]));
+      }
+    }
+    if (mode !== 'tables' && rows.length) sheets.push({ name: `Page ${i + 1}`, rows });
+  }
+  if (!sheets.length) throw Object.assign(new Error(mode === 'tables' ? 'No tables were found. Try "One sheet per page" instead.' : 'No text was found. If this is a scan, turn on OCR.'), { friendly: true });
+  const book = XLSX.utils.book_new();
+  const list = mode === 'one' ? [{ name: 'PDF', rows: sheets.flatMap((s, i) => (i ? [[], ...s.rows] : s.rows)) }] : sheets;
+  for (const { name, rows } of list) {
+    const ws = {};
+    const widths = [];
+    rows.forEach((row, r) => row.forEach((text, c) => {
+      if (!text) return;
+      ws[XLSX.utils.encode_cell({ r, c })] = spreadsheetCell(text);
+      if (row.length > 1) widths[c] = Math.max(widths[c] || 8, Math.min(60, text.length + 2)); // long paragraphs may spill over
+    }));
+    ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, rows.length - 1), c: Math.max(0, ...rows.map((r) => r.length - 1)) } });
+    ws['!cols'] = Array.from(widths, (w) => ({ wch: w || 8 }));
+    XLSX.utils.book_append_sheet(book, ws, name);
+  }
+  const bytes = XLSX.write(book, { type: 'array', bookType: 'xlsx', compression: true });
+  return { blob: new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), tables, sheets: list.length };
 }
 
 /* ---------------- Word -> PDF ---------------- */

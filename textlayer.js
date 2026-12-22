@@ -306,7 +306,12 @@ async function rasterizePage(p, scale) {
   }
   for (const a of p.annots) {
     if (a.type !== 'image' || !state.images[a.imageId]) continue;
-    ctx.drawImage(await imageElement(a.imageId), a.x * scale, a.y * scale, a.w * scale, a.h * scale);
+    const img = await imageElement(a.imageId);
+    ctx.save();
+    ctx.translate((a.x + a.w / 2) * scale, (a.y + a.h / 2) * scale);
+    ctx.rotate(((a.turn || 0) * Math.PI) / 180);
+    ctx.drawImage(img, (-a.w / 2) * scale, (-a.h / 2) * scale, a.w * scale, a.h * scale);
+    ctx.restore();
   }
   return canvas;
 }
@@ -479,9 +484,20 @@ async function readableText(p, { includePdfText = true } = {}) {
   if (includePdfText) {
     for (const a of p.annots) {
       if (a.type !== 'text') continue;
-      a.text.split('\n').forEach((text, i) => {
+      if (a.turn) {
+        // Tilted text: keep whole lines, unless something laid over it might hide part of them.
+        const box = outerBounds(a);
+        const later = (r) => p.annots.indexOf(r.from) > p.annots.indexOf(a);
+        if (rects.some((r) => later(r) && r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y)) continue;
+        textLayout(a).lines.forEach(({ text, x, w }, i) => {
+          const at = turnPoint(a, a.x + x, a.y + a.size * (0.8 + 1.2 * i));
+          if (text.trim()) items.push({ text, x: at.x, baseline: at.y, size: a.size, w, angle: a.turn });
+        });
+        continue;
+      }
+      textLayout(a).lines.forEach(({ text, x }, i) => {
         if (!text.trim()) return;
-        const line = { text, x: a.x, baseline: a.y + a.size * (0.8 + 1.2 * i), size: a.size, w: textWidth(text, a), angle: a.angle || 0 };
+        const line = { text, x: a.x + x, baseline: a.y + a.size * (0.8 + 1.2 * i), size: a.size, w: textWidth(text, a), angle: a.angle || 0 };
         const others = rects.filter((r) => r.from !== a && p.annots.indexOf(r.from) > p.annots.indexOf(a));
         for (const seg of visibleSegments(line, others, (s) => textWidth(s, a))) push(seg, line);
       });

@@ -353,6 +353,25 @@ const TOOLS = [
     },
   },
   {
+    id: 'pdf-to-excel', cat: 'from-pdf', icon: 'sheet', name: 'PDF to Excel', accept: 'pdf', kind: 'single', multiple: true, batch: true,
+    desc: 'Pull tables out of a PDF into an Excel spreadsheet (.xlsx).',
+    cta: 'Convert to Excel', next: [],
+    options: () => `
+      <div class="opt-title">Put on</div>
+      <label class="radio"><input type="radio" name="tvXl" value="pages" checked><span>One sheet per page</span></label>
+      <label class="radio"><input type="radio" name="tvXl" value="one"><span>A single sheet</span></label>
+      <label class="radio"><input type="radio" name="tvXl" value="tables"><span>One sheet per table, without other text</span></label>
+      <label class="check"><input type="checkbox" id="tvOcr" checked> Recognize text in scanned pages (OCR)</label>
+      <label class="stack-field"><span>Scan language</span>${languageSelect('tvLang')}</label>
+      <p class="muted small">Works best with tables whose columns are clearly separated. Merged cells may need tidying up.</p>`,
+    run: async () => {
+      await maybeOcr();
+      const r = await pdfToXlsx(state.pages, { mode: document.querySelector('input[name=tvXl]:checked').value });
+      const found = r.tables ? `${plural(r.tables, 'table')} found` : 'No tables found, text only';
+      return { blob: r.blob, name: `${state.fileName}.xlsx`, title: 'Your spreadsheet is ready', detail: `${found} · ${plural(r.sheets, 'sheet')} · ${formatBytes(r.blob.size)}` };
+    },
+  },
+  {
     id: 'pdf-to-text', cat: 'from-pdf', icon: 'text', name: 'PDF to Text', accept: 'pdf', kind: 'single', multiple: true, batch: true,
     desc: 'Extract all the text from a PDF into a plain .txt file.',
     cta: 'Extract text', next: ['pdf-to-word'],
@@ -496,6 +515,7 @@ const KEYWORDS = {
   'word-to-pdf': 'docx doc document convert',
   'pdf-to-jpg': 'jpeg png image picture export convert',
   'pdf-to-word': 'docx doc editable convert',
+  'pdf-to-excel': 'xlsx xls csv spreadsheet table extract convert',
   'pdf-to-text': 'txt copy extract words',
   'compare': 'diff difference versions changes',
   'metadata': 'title author keywords info',
@@ -1035,7 +1055,7 @@ function renderSingle() {
       </div>
     </div>`;
   if (p) getThumb(p).then((url) => { const img = main.querySelector('img'); if (img) img.src = url; }).catch(() => {});
-  if (['ocr', 'pdf-to-word', 'pdf-to-text'].includes(tv.tool.id)) {
+  if (['ocr', 'pdf-to-word', 'pdf-to-excel', 'pdf-to-text'].includes(tv.tool.id)) {
     pagesWithoutText().then((list) => {
       const el = $('tvTextInfo');
       if (el) el.textContent = list.length ? `${pages(list.length)} without text (scanned)` : 'All pages have searchable text';
@@ -1282,7 +1302,7 @@ async function runTool() {
     if (isCancel(err)) toast('Cancelled.');
     else {
       console.error(err);
-      toast(err.message ? `Something went wrong: ${err.message}` : 'Something went wrong.');
+      toast(err.friendly ? err.message : err.message ? `Something went wrong: ${err.message}` : 'Something went wrong.');
     }
   } finally {
     tv.running = false;
