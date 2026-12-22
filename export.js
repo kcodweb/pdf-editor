@@ -14,6 +14,7 @@ function loadSourceDoc(ctx, src) {
       doc.registerFontkit(fontkit);
       await applyFormValues(doc, src);
       detachWidgetPages(doc);
+      resolveNamedLinks(doc);
       return doc;
     })());
   }
@@ -30,6 +31,7 @@ async function buildPdf(pages, opts = {}, ctx = createExportContext()) {
   // A page used twice (duplicated) must come from a separate call, or both would be the same object.
   const copiedFor = new Map();
   const bySource = new Map();
+  const newRefs = new Map(); // src -> (page ref in the source -> page ref in the new document)
   for (const p of pages) {
     if (p.src === null) continue;
     if (!bySource.has(p.src)) bySource.set(p.src, []);
@@ -40,6 +42,8 @@ async function buildPdf(pages, opts = {}, ctx = createExportContext()) {
     const doc = await loadSourceDoc(ctx, src);
     await doc.flush();
     const srcPages = doc.getPages();
+    const refs = new Map();
+    newRefs.set(src, refs);
     let remaining = list;
     while (remaining.length) {
       const batch = [];
@@ -52,9 +56,18 @@ async function buildPdf(pages, opts = {}, ctx = createExportContext()) {
       // Same as pdf-lib's copyPages, but with pauses so long documents don't freeze the page.
       // One copier per batch keeps shared resources (fonts, images) copied only once.
       const copier = PDFLib.PDFObjectCopier.for(doc.context, out.context);
+      // Settle where links between pages lead before copying: to the new pages, or nowhere if the
+      // page isn't included. (Otherwise the copier would bring along whole copies of those pages.)
+      const placed = batch.map(() => out.context.nextRef());
+      batch.forEach((p, n) => { if (!refs.has(srcPages[p.index].ref)) refs.set(srcPages[p.index].ref, placed[n]); });
+      for (const sp of srcPages) copier.traversedObjects.set(sp.ref, refs.get(sp.ref) || PDFLib.PDFNull);
+      batch.forEach((p, n) => copier.traversedObjects.set(srcPages[p.index].ref, placed[n]));
       for (const [n, p] of batch.entries()) {
         const node = copier.copy(srcPages[p.index].node);
-        copiedFor.set(p, PDFLib.PDFPage.of(node, out.context.register(node), out));
+        out.context.assign(placed[n], node);
+        const page = PDFLib.PDFPage.of(node, placed[n], out);
+        dropDeadLinks(page);
+        copiedFor.set(p, page);
         if (n % 25 === 24) await checkpoint();
       }
       remaining = later;
@@ -66,11 +79,7 @@ async function buildPdf(pages, opts = {}, ctx = createExportContext()) {
   const firstSrc = pages.find((p) => p.src !== null)?.src;
   if (firstSrc !== undefined) {
     try {
-      const doc = await loadSourceDoc(ctx, firstSrc);
-      const copy = [['getTitle', 'setTitle'], ['getAuthor', 'setAuthor'], ['getSubject', 'setSubject'], ['getCreator', 'setCreator']];
-      for (const [get, set] of copy) { const v = doc[get](); if (v) out[set](v); }
-      const keywords = doc.getKeywords();
-      if (keywords) out.setKeywords(keywords.split(/[,;]\s*/).filter(Boolean));
+      copyInfo(await loadSourceDoc(ctx, firstSrc), out);
     } catch { /* metadata is optional */ }
   }
   out.setProducer('PDF Worker');
@@ -98,6 +107,19 @@ async function buildPdf(pages, opts = {}, ctx = createExportContext()) {
     added.push(page);
   }
 
+  // Bookmarks, in page order; optionally grouped under one bookmark per file (Merge).
+  const outline = [];
+  const redactedRefs = new Set(pages.map((p, k) => (needsSecure(p, false) ? added[k].ref : null)).filter(Boolean));
+  for (const [src] of bySource) {
+    const items = mapOutline(readOutline(await loadSourceDoc(ctx, src)), (ref) => (redactedRefs.has(newRefs.get(src).get(ref)) ? false : newRefs.get(src).get(ref)));
+    if (!opts.bookmarkFiles) outline.push(...items);
+    else {
+      const first = added[pages.findIndex((p) => p.src === src)].ref;
+      outline.push({ title: state.sources[src].name.replace(/\.pdf$/i, ''), dest: [first, pdfName('Fit')], open: false, kids: items });
+    }
+  }
+  writeOutline(out, outline);
+
   if (formSource) {
     registerFormFields(out, added, formSource);
     if (opts.flatten) {
@@ -121,7 +143,7 @@ async function buildPdf(pages, opts = {}, ctx = createExportContext()) {
   if (opts.compress && opts.compress !== 'none') await compressImages(out, opts.compress);
   if (!opts.quietProgress) progress('Saving…', 0.95);
   await checkpoint();
-  return out.save({ updateFieldAppearances: false, objectsPerTick: 200 });
+  return finishPdf(out);
 }
 
 /* ---------------- permanent removal ---------------- */
@@ -145,6 +167,7 @@ async function buildFinalPdf(pages, opts = {}, ctx = createExportContext()) {
   out.registerFontkit(fontkit);
   const rendered = await pdfjsLib.getDocument({ data: bytes.slice(), cMapUrl: `${PDFJS_CDN}cmaps/`, cMapPacked: true, standardFontDataUrl: `${PDFJS_CDN}standard_fonts/` }).promise;
   const fonts = new Map();
+  const replaced = new Map();
   try {
     for (const i of secure) {
       progress(`Removing hidden content… page ${secure.indexOf(i) + 1} of ${secure.length}`, (secure.indexOf(i) + 1) / secure.length);
@@ -176,13 +199,16 @@ async function buildFinalPdf(pages, opts = {}, ctx = createExportContext()) {
         y: h - (m[1] * it.x + m[3] * it.baseline + m[5]),
         angle: angle - (it.angle || 0),
       }));
+      replaced.set(out.getPage(i + 1).ref, flat.ref);
       out.removePage(i + 1);
     }
+    // Links and bookmarks move to the new pages; the old ones must not stay in the file.
+    replaceRefs(out, replaced);
   } finally {
     rendered.destroy();
   }
   if (opts.compress && opts.compress !== 'none') await compressImages(out, opts.compress);
-  return out.save({ objectsPerTick: 200 });
+  return finishPdf(out);
 }
 
 const isWidget = (dict) => dict instanceof PDFLib.PDFDict

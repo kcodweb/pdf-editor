@@ -61,11 +61,13 @@ const TOOLS = [
     id: 'merge', cat: 'organize', icon: 'merge', name: 'Merge PDF', accept: 'pdfimg', multiple: true, kind: 'files',
     desc: 'Combine PDFs and images into one document, in the order you want.',
     cta: 'Merge PDF', next: ['compress', 'page-numbers', 'protect', 'edit'],
+    options: () => '<label class="check"><input type="checkbox" id="tvBookmarks" checked> Add a bookmark for each file</label>',
     run: async () => {
       await loadQuietly(tv.files.map((f) => f.file));
       if (!state.pages.length) throw new Error('None of the files could be opened.');
-      const bytes = await buildFinalPdf(state.pages, {});
-      return pdfResult(bytes, 'merged.pdf', 'Your PDFs are merged', `${tv.files.length} files · ${pages(state.pages.length)}`);
+      const bytes = await buildFinalPdf(state.pages, { bookmarkFiles: $('tvBookmarks').checked });
+      const n = tv.files.length - tv.skipped.length;
+      return pdfResult(bytes, 'merged.pdf', 'Your PDFs are merged', `${n} file${n === 1 ? '' : 's'} · ${pages(state.pages.length)}${skippedNote()}`);
     },
   },
   {
@@ -486,9 +488,16 @@ async function loadQuietly(files) {
   dirty = false;
   await withQuiet(async () => {
     resetDocument('document');
-    for (const file of files) await openFiles([file], !state.pages.length);
+    tv.skipped = [];
+    for (const file of files) {
+      const before = state.pages.length;
+      await openFiles([file], !before);
+      if (state.pages.length === before) tv.skipped.push(file.name);
+    }
   });
 }
+// " · skipped: broken.pdf" when some of the files couldn't be opened.
+const skippedNote = () => (tv.skipped.length ? ` · skipped (couldn't be opened): ${tv.skipped.join(', ')}` : '');
 
 function pdfResult(bytes, name, title, detail, fileName, editable = true) {
   const blob = new Blob([bytes], { type: 'application/pdf' });
@@ -711,6 +720,7 @@ async function describeFile(item) {
     }
   } catch (err) {
     if (err && err.name === 'PasswordException') item.info = `${formatBytes(file.size)} · password protected`;
+    else { item.info = "This file is damaged and can't be read"; item.broken = true; }
   }
 }
 
@@ -763,7 +773,7 @@ function renderFileList() {
     card.innerHTML = `
       <div class="file-thumb">${item.thumb ? `<img alt="" src="${item.thumb}">` : iconSvg(item.docx ? 'word' : 'sheet')}</div>
       <div class="file-name" title="${escapeHtml(item.file.name)}">${escapeHtml(item.file.name)}</div>
-      <div class="file-info">${escapeHtml(item.info)}</div>
+      <div class="file-info${item.broken ? ' error-text' : ''}">${escapeHtml(item.info)}</div>
       ${tv.files.length > 1 || tv.tool.fileLabels ? `<span class="file-order">${tv.tool.fileLabels?.[i] ?? i + 1}</span>` : ''}
       <button type="button" class="file-remove" title="Remove" aria-label="Remove ${escapeHtml(item.file.name)}">&times;</button>`;
     main.appendChild(card);

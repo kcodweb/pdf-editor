@@ -64,7 +64,7 @@ body {
   color: var(--text);
   font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
-body.busy, body.busy * { cursor: progress !important; }
+body.busy:not(.asking), body.busy:not(.asking) * { cursor: progress !important; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .spacer { flex: 1; }
 .muted { color: var(--muted); }
@@ -267,6 +267,7 @@ a.btn { text-decoration: none; }
 .job-bar { height: 100%; width: 0; border-radius: 3px; background: var(--accent); transition: width .2s; }
 .job-bar.indeterminate { width: 35%; animation: slide 1.2s ease-in-out infinite; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+body.asking .job-overlay { display: none; }
 body.busy .job-overlay, body.busy .job-overlay * { cursor: default !important; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } .tool-card { transition: none; } }
 

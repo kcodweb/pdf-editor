@@ -66,7 +66,11 @@ async function grayscalePdf(pages, dpi) {
   } finally {
     rendered.destroy();
   }
-  return out.save({ objectsPerTick: 200 });
+  const source = await PDFDocument.load(bytes);
+  copyInfo(source, out);
+  const at = new Map(source.getPages().map((page, i) => [page.ref, out.getPage(i).ref]));
+  writeOutline(out, mapOutline(readOutline(source), (ref) => at.get(ref)));
+  return finishPdf(out);
 }
 
 /* ---------------- pages per sheet ---------------- */
@@ -140,7 +144,7 @@ async function cropPdf(pages, boxes) {
     page.setMediaBox(x0, y0, x1 - x0, y1 - y0);
     page.setCropBox(x0, y0, x1 - x0, y1 - y0);
   });
-  return doc.save({ objectsPerTick: 200 });
+  return finishPdf(doc);
 }
 
 // The area of a rendered page that isn't (near-)white, as fractions with a little padding.
@@ -183,8 +187,7 @@ async function writeProperties(bytes, props, { strip = false } = {}) {
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
   const info = doc.getInfoDict();
   if (strip) {
-    // Remove XMP metadata and every Info entry (dates, software, custom fields).
-    doc.catalog.delete(PDFName.of('Metadata'));
+    // Remove every Info entry (dates, software, custom fields).
     for (const key of info.keys()) info.delete(key);
   }
   const set = (key, value, setter) => {
@@ -195,8 +198,11 @@ async function writeProperties(bytes, props, { strip = false } = {}) {
   set('Author', props.author, (v) => doc.setAuthor(v));
   set('Subject', props.subject, (v) => doc.setSubject(v));
   set('Keywords', props.keywords, (v) => doc.setKeywords(v.split(/[,;]/).map((k) => k.trim()).filter(Boolean)));
+  // XMP metadata repeats these fields, and viewers prefer it: don't leave old values there.
+  doc.catalog.delete(PDFName.of('Metadata'));
+  if (strip) for (const page of doc.getPages()) for (const key of ['Metadata', 'PieceInfo', 'LastModified']) page.node.delete(PDFName.of(key));
   if (!strip) doc.setModificationDate(new Date());
-  return doc.save();
+  return finishPdf(doc);
 }
 
 /* ---------------- Excel to PDF ---------------- */

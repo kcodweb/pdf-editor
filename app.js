@@ -166,6 +166,16 @@ const yieldChannel = new MessageChannel();
 const yieldWaiters = [];
 yieldChannel.port1.onmessage = () => { const resolve = yieldWaiters.shift(); if (resolve) resolve(); };
 let lastYield = 0;
+// Browsers slow timers in background tabs down to one a second (or a minute), and pdf-lib takes a
+// timer break every few hundred objects. Run those breaks through the message channel instead, so
+// long jobs keep going while the user looks at another tab.
+const nativeSetTimeout = window.setTimeout.bind(window);
+window.setTimeout = (fn, ms, ...args) => {
+  if (ms || !document.hidden || !job.depth || typeof fn !== 'function') return nativeSetTimeout(fn, ms, ...args);
+  yieldWaiters.push(() => fn(...args));
+  yieldChannel.port2.postMessage(0);
+  return 0;
+};
 async function checkpoint() {
   if (job.cancelled) throw new CancelledError();
   if (performance.now() - lastYield > 30) {

@@ -57,6 +57,7 @@ The libraries are kept in `vendor/`. Fonts in `fonts/` are open-licensed (Noto, 
 | `touch.js` | Touch gestures |
 | `textlayer.js` | Reading existing text, edit text, search, OCR |
 | `export.js` | Building the final PDF, split, images, compression |
+| `structure.js` | Bookmarks, links between pages, and removing leftovers from saved files |
 | `tools2.js` | Crop, pages per sheet, grayscale, metadata, Excel → PDF, compare |
 | `convert.js` | PDF ↔ Word, PDF → Text (including table detection) |
 | `fonts.js` | Font loading, script fallback and right-to-left ordering |

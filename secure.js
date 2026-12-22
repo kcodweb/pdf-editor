@@ -74,12 +74,14 @@ function askPassword(fileName, wrong) {
     $('pwError').hidden = !wrong;
     $('pwInput').value = '';
     openModal('pwModal');
+    document.body.classList.add('asking'); // hides the progress card, which would cover this
     setTimeout(() => $('pwInput').focus());
     const finish = (value) => {
       $('pwForm').removeEventListener('submit', onSubmit);
       $('pwCancel').removeEventListener('click', onCancel);
       pwDismiss = null;
       closeModal('pwModal');
+      document.body.classList.remove('asking');
       resolve(value);
     };
     const onSubmit = (e) => { e.preventDefault(); finish($('pwInput').value); };
