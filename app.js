@@ -422,8 +422,9 @@ function resetDocument(fileName) {
   dirty = false;
 }
 
-// Opens or appends any mix of PDFs and images. `replace` starts a new document.
-async function openFiles(files, replace) {
+// Opens or adds any mix of PDFs and images. `replace` starts a new document; otherwise the new
+// pages go in at index `at` (the end by default).
+async function openFiles(files, replace, at = state.pages.length) {
   const pdfs = files.filter(isPdfFile);
   const images = files.filter((f) => !isPdfFile(f) && isImageFile(f));
   if (!pdfs.length && !images.length) {
@@ -431,15 +432,22 @@ async function openFiles(files, replace) {
     return;
   }
   if (replace && dirty && state.pages.length && !confirm('Open a new file? Your unsaved edits in the editor will be lost.')) return;
-  if (pdfs.length) {
-    const opened = await loadPdfFiles(replace ? pdfs.slice(0, 1) : pdfs, replace);
-    if (opened) replace = false;
+  if (pdfs.length && replace) {
+    if (await loadPdfFiles(pdfs.slice(0, 1), true)) replace = false;
     if (pdfs.length > 1 && state.pages.length) await loadPdfFiles(pdfs.slice(1), false);
+    at = state.pages.length;
+  } else if (pdfs.length) {
+    const before = state.pages.length;
+    await loadPdfFiles(pdfs, false, at);
+    at += state.pages.length - before;
   }
-  if (images.length) await addImagePages(images, replace);
+  if (images.length) await addImagePages(images, replace, { at });
 }
 
-async function loadPdfFiles(files, replace) {
+// " after page 3" when pages were added somewhere other than the end.
+const insertedWhere = (at, added) => (at + added === state.pages.length ? '' : at ? ` after page ${at}` : ' at the start');
+
+async function loadPdfFiles(files, replace, at = state.pages.length) {
   busy(true, 'Opening…');
   try {
     const loaded = [];
@@ -488,20 +496,21 @@ async function loadPdfFiles(files, replace) {
     if (replace) resetDocument(loaded[0].file.name.replace(/\.pdf$/i, '') || 'document');
     else pushHistory();
 
-    const firstNew = state.pages.length;
+    const added = [];
     for (const l of loaded) {
       const src = state.sources.push({ bytes: l.bytes, pdf: l.pdf, name: l.file.name, hasForm: l.hasForm, encrypted: l.encrypted }) - 1;
-      for (const pg of l.pages) state.pages.push({ ...pg, src });
+      for (const pg of l.pages) added.push({ ...pg, src });
     }
+    if (replace) at = 0;
+    state.pages.splice(at, 0, ...added);
     renderAll();
     if (replace) {
       autoFit();
       viewer.scrollTop = 0;
       if (loaded[0].hasForm && !quietLoad) toast('This PDF has fillable fields — click a field to fill it in.');
     } else if (!quietLoad) {
-      scrollToPage(state.pages[firstNew].id);
-      const n = state.pages.length - firstNew;
-      toast(`Added ${n} page${n === 1 ? '' : 's'}.`);
+      scrollToPage(added[0].id);
+      toast(`Added ${added.length} page${added.length === 1 ? '' : 's'}${insertedWhere(at, added.length)}.`);
     }
     return true;
   } catch (err) {
@@ -517,7 +526,7 @@ const PAGE_SIZES = { letter: [612, 792], a4: [595.28, 841.89] };
 
 // Each image becomes a page with the image centered. Options: size 'letter' | 'a4' | 'fit'
 // (page matches the image), orientation 'auto' | 'portrait' | 'landscape', margin in points.
-async function addImagePages(files, replace, { size = 'letter', orientation = 'auto', margin = 24 } = {}) {
+async function addImagePages(files, replace, { size = 'letter', orientation = 'auto', margin = 24, at = state.pages.length } = {}) {
   busy(true, 'Adding images…');
   try {
     if (replace) resetDocument(files[0].name.replace(/\.[^.]+$/, '') || 'images');
@@ -554,13 +563,13 @@ async function addImagePages(files, replace, { size = 'letter', orientation = 'a
     }
     if (!pages.length) { renderAll(); return; }
     if (!replace) pushHistory();
-    const first = state.pages.length;
-    state.pages.push(...pages);
+    if (replace) at = 0;
+    state.pages.splice(at, 0, ...pages);
     dirty = true;
     renderAll();
     if (replace) autoFit();
-    if (!replace && !quietLoad) scrollToPage(state.pages[first].id);
-    if (!quietLoad) toast(`Added ${pages.length} image page${pages.length === 1 ? '' : 's'}.`);
+    if (!replace && !quietLoad) scrollToPage(pages[0].id);
+    if (!quietLoad) toast(`Added ${pages.length} image page${pages.length === 1 ? '' : 's'}${insertedWhere(at, pages.length)}.`);
   } catch (err) {
     if (!isCancel(err)) throw err;
     toast('Adding images was cancelled.');
@@ -569,15 +578,16 @@ async function addImagePages(files, replace, { size = 'letter', orientation = 'a
   }
 }
 
-function addBlankPage() {
+// Adds an empty page at index `at` (after the current page by default), sized like its neighbour.
+function addBlankPage(at = state.pages.length ? state.current + 1 : 0) {
   finishEdit();
-  const ref = state.pages[state.current];
+  const ref = state.pages[Math.max(0, at - 1)];
   const { w, h } = ref ? pageDims(ref) : { w: 612, h: 792 }; // US Letter
   const page = { id: uid(), src: null, index: 0, baseW: w, baseH: h, rot0: 0, rot: 0, annots: [] };
   if (state.pages.length) pushHistory();
   else state.fileName = 'untitled';
   const first = !state.pages.length;
-  state.pages.splice(state.pages.length ? state.current + 1 : 0, 0, page);
+  state.pages.splice(at, 0, page);
   dirty = true;
   renderAll();
   if (first) autoFit();
@@ -888,6 +898,9 @@ function lazyThumb(img, p) {
   thumbObserver.observe(img);
 }
 
+// The "+" between two pages. `at` is the index new pages would get.
+const insertButton = (at, cls = '') => `<button type="button" class="insert-gap${cls}" data-insert="${at}" title="Insert pages here" aria-label="${at ? `Insert after page ${at}` : 'Insert before page 1'}"><span>+</span></button>`;
+
 function renderThumbs() {
   thumbsEl.replaceChildren();
   state.pages.forEach((p, i) => {
@@ -899,7 +912,8 @@ function renderThumbs() {
     item.innerHTML = `
       <label class="thumb-check" title="Select page"><input type="checkbox" aria-label="Select page ${i + 1}"></label>
       <div class="thumb-page" style="width:${Math.min(150, (170 * w) / h)}px;aspect-ratio:${w}/${h}"><img alt=""></div>
-      <div class="num">${i + 1}</div>`;
+      <div class="num">${i + 1}</div>
+      ${i ? '' : insertButton(0, ' first')}${insertButton(i + 1)}`;
     const svg = svgEl('svg', { class: 'thumb-overlay', viewBox: `0 0 ${w} ${h}` });
     svg.append(svgEl('g', { class: 'decor' }), svgEl('g', { class: 'root', transform: `matrix(${rotMatrix(p.rot, p.baseW, p.baseH).join(' ')})` }));
     item.querySelector('.thumb-page').appendChild(svg);
@@ -945,6 +959,8 @@ function pickRange(toId) {
 }
 
 thumbsEl.addEventListener('click', (e) => {
+  const gap = e.target.closest('.insert-gap');
+  if (gap) { openInsertMenu(gap); return; }
   const item = e.target.closest('.thumb');
   if (!item) return;
   const id = item.dataset.id;
@@ -984,36 +1000,44 @@ thumbsEl.addEventListener('dragstart', (e) => {
 thumbsEl.addEventListener('dragover', (e) => {
   if (!thumbDragId) return;
   e.preventDefault();
-  clearDropMarks();
-  const item = e.target.closest('.thumb');
-  if (!item || item.dataset.id === thumbDragId) return;
-  const r = item.getBoundingClientRect();
-  item.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+  markThumbDrop(thumbDropIndex(e.clientY));
 });
+// Where something dropped at this height in the page list would go.
+function thumbDropIndex(clientY) {
+  const i = [...thumbsEl.children].findIndex((t) => {
+    const r = t.getBoundingClientRect();
+    return clientY < r.top + r.height / 2;
+  });
+  return i < 0 ? state.pages.length : i;
+}
+function markThumbDrop(at) {
+  clearDropMarks();
+  if (at) thumbsEl.children[at - 1].classList.add('drop-after');
+  else thumbsEl.firstElementChild?.classList.add('drop-before');
+}
 // Moves a dragged page (or all ticked pages, if it's one of them) before/after another page.
 function movePagesTo(dragId, targetId, after) {
   const moving = state.pageSel.has(dragId) ? targetPageIds() : [dragId];
   if (!targetId || moving.includes(targetId)) return;
+  movePagesToIndex(moving, state.pages.findIndex((p) => p.id === targetId) + (after ? 1 : 0));
+}
+// Moves pages, keeping their order, into the gap before the page now at index `at`.
+function movePagesToIndex(ids, at) {
+  const stays = (p) => !ids.includes(p.id);
+  const next = [...state.pages.slice(0, at).filter(stays), ...state.pages.filter((p) => !stays(p)), ...state.pages.slice(at).filter(stays)];
+  if (next.every((p, i) => p === state.pages[i])) return; // dropped where it already was
   finishEdit();
   pushHistory();
-  const moved = state.pages.filter((p) => moving.includes(p.id));
-  state.pages = state.pages.filter((p) => !moving.includes(p.id));
-  let to = state.pages.findIndex((p) => p.id === targetId);
-  if (after) to++;
-  state.pages.splice(to, 0, ...moved);
-  state.current = to;
+  state.pages = next;
+  state.current = next.findIndex((p) => !stays(p));
   renderAll();
 }
 
 thumbsEl.addEventListener('drop', (e) => {
   if (!thumbDragId) return;
   e.preventDefault();
-  const item = e.target.closest('.thumb');
   clearDropMarks();
-  if (item) {
-    const r = item.getBoundingClientRect();
-    movePagesTo(thumbDragId, item.dataset.id, e.clientY >= r.top + r.height / 2);
-  }
+  movePagesToIndex(state.pageSel.has(thumbDragId) ? targetPageIds() : [thumbDragId], thumbDropIndex(e.clientY));
   thumbDragId = null;
 });
 thumbsEl.addEventListener('dragend', () => {
@@ -1021,6 +1045,78 @@ thumbsEl.addEventListener('dragend', () => {
   clearDropMarks();
   thumbsEl.querySelectorAll('.dragging').forEach((el) => el.classList.remove('dragging'));
 });
+
+/* ---------------- inserting between pages ---------------- */
+
+// Opened by the "+" between pages, in the editor's page list and the Organize tool's grid.
+let insertAt = 0;
+const insertMenu = document.createElement('div');
+insertMenu.className = 'menu insert-menu';
+insertMenu.setAttribute('role', 'menu');
+insertMenu.hidden = true;
+const insertInput = document.createElement('input');
+Object.assign(insertInput, { type: 'file', accept: 'application/pdf,.pdf,image/*', multiple: true, hidden: true });
+document.body.append(insertMenu, insertInput);
+
+function openInsertMenu(btn) {
+  insertAt = Number(btn.dataset.insert);
+  const picked = inEditor() ? state.pageSel.size : 0;
+  insertMenu.innerHTML = `
+    <button type="button" role="menuitem" data-do="files">PDF or images…</button>
+    <button type="button" role="menuitem" data-do="blank">Blank page</button>
+    ${picked ? `<hr><button type="button" role="menuitem" data-do="move">Move ${picked} selected page${picked === 1 ? '' : 's'} here</button>` : ''}`;
+  insertMenu.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const { offsetWidth: w, offsetHeight: h } = insertMenu;
+  insertMenu.style.left = `${clamp(r.left + r.width / 2 - w / 2, 8, Math.max(8, window.innerWidth - w - 8))}px`;
+  insertMenu.style.top = `${r.bottom + h + 8 > window.innerHeight ? Math.max(8, r.top - h - 2) : r.bottom + 2}px`;
+  insertMenu.querySelector('button').focus({ preventScroll: true });
+}
+const closeInsertMenu = () => { insertMenu.hidden = true; };
+
+// Adds files at an index, wherever the pages are being shown.
+async function insertFiles(files, at) {
+  finishEdit();
+  if (inEditor()) { await openFiles(files, false, at); return; }
+  const before = state.pages.length;
+  await withQuiet(() => openFiles(files, false, at));
+  const added = state.pages.length - before;
+  if (!added) return;
+  renderPageGrid();
+  toast(`Added ${added} page${added === 1 ? '' : 's'}${insertedWhere(at, added)}.`);
+}
+
+insertInput.addEventListener('change', () => {
+  const files = [...insertInput.files];
+  insertInput.value = '';
+  if (files.length) insertFiles(files, insertAt);
+});
+insertMenu.addEventListener('click', (e) => {
+  const what = e.target.closest('[data-do]')?.dataset.do;
+  if (!what) return;
+  closeInsertMenu();
+  if (what === 'files') insertInput.click();
+  else if (what === 'move') movePagesToIndex(targetPageIds(), insertAt);
+  else {
+    addBlankPage(insertAt);
+    if (!inEditor()) renderPageGrid();
+  }
+});
+insertMenu.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  const items = [...insertMenu.querySelectorAll('button')];
+  const i = items.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+  items[(i + items.length) % items.length].focus();
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || insertMenu.hidden) return;
+  e.stopPropagation();
+  closeInsertMenu();
+}, true);
+document.addEventListener('pointerdown', (e) => { if (!insertMenu.contains(e.target)) closeInsertMenu(); }, true);
+for (const list of [thumbsEl, $('siteScroll')]) list.addEventListener('scroll', closeInsertMenu);
+window.addEventListener('resize', closeInsertMenu);
 
 /* ---------------- page operations ---------------- */
 
@@ -1897,8 +1993,8 @@ $('filePdf').addEventListener('change', (e) => { if (e.target.files.length) open
 $('btnMerge').addEventListener('click', () => { $('fileMerge').value = ''; $('fileMerge').click(); });
 $('fileMerge').addEventListener('change', (e) => { if (e.target.files.length) openFiles([...e.target.files], false); });
 $('fileImages').addEventListener('change', (e) => { if (e.target.files.length) openFiles([...e.target.files], !state.pages.length); });
-$('btnBlank').addEventListener('click', addBlankPage);
-$('btnBlank2').addEventListener('click', addBlankPage);
+$('btnBlank').addEventListener('click', () => addBlankPage());
+$('btnBlank2').addEventListener('click', () => addBlankPage());
 $('btnUndo').addEventListener('click', undo);
 $('btnRedo').addEventListener('click', redo);
 $('btnDelete').addEventListener('click', deleteSelected);
@@ -1995,15 +2091,35 @@ window.addEventListener('dragenter', (e) => {
 });
 window.addEventListener('dragleave', (e) => {
   if (!hasFiles(e)) return;
-  if (--dropDepth <= 0) { dropDepth = 0; $('dropmask').hidden = true; }
+  if (--dropDepth <= 0) { dropDepth = 0; $('dropmask').hidden = true; clearDropMarks(); clearCardMarks(); }
 });
-window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+// Files dropped on the page list (or the Organize grid) go in between those pages; elsewhere, at
+// the end. Returns the index, or null.
+function fileDropIndex(e) {
+  if (inEditor()) return state.pages.length && e.target.closest?.('#thumbs') ? thumbDropIndex(e.clientY) : null;
+  return hubDropIndex(e);
+}
+window.addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  const at = fileDropIndex(e);
+  $('dropmask').hidden = at !== null;
+  clearDropMarks();
+  clearCardMarks();
+  if (at === null) return;
+  if (inEditor()) markThumbDrop(at);
+  else markCardDrop(at);
+});
 window.addEventListener('drop', (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   dropDepth = 0;
   $('dropmask').hidden = true;
+  clearDropMarks();
+  clearCardMarks();
   const files = [...e.dataTransfer.files];
+  const at = fileDropIndex(e);
+  if (at !== null) { insertFiles(files, at); return; }
   if (!inEditor()) { hubDrop(files); return; }
   openFiles(files, !state.pages.length);
 });

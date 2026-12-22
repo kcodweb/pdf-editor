@@ -140,9 +140,9 @@ const TOOLS = [
   },
   {
     id: 'organize', cat: 'organize', icon: 'organize', name: 'Organize pages', accept: 'pdfimg', multiple: true, kind: 'pages', reorder: true,
-    desc: 'Drag pages into a new order, rotate or delete them, and add more files.',
+    desc: 'Drag pages into a new order, insert another PDF between pages, rotate or delete them.',
     cta: 'Save PDF', next: ['compress', 'page-numbers', 'edit'],
-    options: () => '<p class="muted small">Drag pages to reorder. Hover a page to rotate or delete it.</p><button type="button" class="btn" id="tvAddMore">Add more files</button>',
+    options: () => '<p class="muted small">Drag pages to reorder. Use the + between pages to insert another PDF, images or a blank page there. Hover a page to rotate or delete it.</p><button type="button" class="btn" id="tvAddMore">Add files at the end</button>',
     run: async () => pdfResult(await buildFinalPdf(state.pages, {}), `${state.fileName}-organized.pdf`, 'Your PDF is ready', pages(state.pages.length)),
   },
   {
@@ -910,7 +910,7 @@ function renderSingle() {
 function renderPageGrid() {
   const tool = tv.tool;
   const main = $('tvMain');
-  main.className = `tv-main page-grid${tool.select === 'remove' ? ' mode-remove' : ''}${tool.select === 'pick' ? ' mode-pick' : ''}`;
+  main.className = `tv-main page-grid${tool.select === 'remove' ? ' mode-remove' : ''}${tool.select === 'pick' ? ' mode-pick' : ''}${tool.reorder ? ' can-insert' : ''}`;
   main.replaceChildren();
   state.pages.forEach((p, i) => {
     const { w, h } = pageDims(p);
@@ -927,10 +927,26 @@ function renderPageGrid() {
         <button type="button" data-act="rotl" title="Rotate left">${iconSvg('rotate').replace('<svg', '<svg style="transform:scaleX(-1)"')}</button>
         <button type="button" data-act="rotr" title="Rotate right">${iconSvg('rotate')}</button>
         <button type="button" data-act="del" title="Delete page">&times;</button></div>` : ''}
-      ${tool.select ? '<span class="pg-mark"></span>' : ''}`;
+      ${tool.select ? '<span class="pg-mark"></span>' : ''}
+      ${tool.reorder ? (i ? '' : insertButton(0, ' first')) + insertButton(i + 1) : ''}`;
     lazyThumb(card.querySelector('img'), p);
     main.appendChild(card);
   });
+}
+
+// Dropping files between the Organize tool's pages: the index they'd go in at, or null.
+const clearCardMarks = () => $('tvMain').querySelectorAll('.drop-before, .drop-after').forEach((c) => c.classList.remove('drop-before', 'drop-after'));
+function hubDropIndex(e) {
+  if (document.body.dataset.view !== 'tool' || tv.running || !tv.tool?.reorder || $('tvWork').hidden || !e.target.closest?.('#tvMain')) return null;
+  const card = e.target.closest('.pg-card');
+  if (!card) return state.pages.length;
+  const r = card.getBoundingClientRect();
+  return state.pages.findIndex((p) => p.id === card.dataset.id) + (e.clientX < r.left + r.width / 2 ? 0 : 1);
+}
+function markCardDrop(at) {
+  const cards = $('tvMain').querySelectorAll('.pg-card');
+  if (at) cards[at - 1]?.classList.add('drop-after');
+  else cards[0]?.classList.add('drop-before');
 }
 
 // Reorders a file card or page card on a tool page (mouse drag-and-drop or long-press on touch).
@@ -973,6 +989,8 @@ function initToolPage() {
   main.addEventListener('click', (e) => {
     const tool = tv.tool;
     if (!tool) return;
+    const gap = e.target.closest('.insert-gap');
+    if (gap) { openInsertMenu(gap); return; }
     const fileCard = e.target.closest('.file-card');
     if (fileCard && e.target.closest('.file-remove')) {
       tv.files = tv.files.filter((f) => f.id !== fileCard.dataset.id);

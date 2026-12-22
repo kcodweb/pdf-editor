@@ -25,7 +25,7 @@ Batch mode (many files in, one ZIP out) works with compress, PDF → JPG, PDF �
 - Edit the PDF's existing text, reusing the original font when it has the characters you type. Rotated text (90°/180°/270°) can be edited too.
 - Add text, drawings, highlights, shapes, stamps, images, signatures and comments.
 - Use white-out, or real redaction that removes the content for good.
-- Reorder, rotate, duplicate and delete pages, merge more files in and insert blank pages.
+- Reorder, rotate, duplicate and delete pages. Use the + between two pages (or drop a file there) to insert another PDF, images or a blank page.
 - Fill forms, run OCR on scans, and find text.
 - Add page numbers, headers, footers and watermarks.
 - Handles Arabic/Hebrew mixed with English (correct word order), CJK, Devanagari and emoji.
