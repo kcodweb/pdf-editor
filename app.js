@@ -143,7 +143,7 @@ function busy(on, msg) {
   document.body.classList.toggle('busy', active);
   $('jobOverlay').hidden = !active;
   if (on) progress(msg, null);
-  else if (!active) $('hint').textContent = state.pages.length ? TOOL_HINTS[state.tool] : '';
+  else if (!active) { $('hint').textContent = state.pages.length ? TOOL_HINTS[state.tool] : ''; scheduleSave(); }
 }
 
 // Updates the progress card. fraction: 0..1, or null when the length of the work is unknown.
@@ -410,16 +410,8 @@ function redo() {
 const isPdfFile = (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
 const isImageFile = (f) => f.type.startsWith('image/');
 
-function resetDocument(fileName) {
-  finishEdit();
-  if (!$('searchbar').hidden) closeSearch();
-  state.sources.forEach((s) => s.pdf.destroy());
-  Object.assign(state, {
-    sources: [], pages: [], images: {}, forms: {}, formDefaults: {}, formOptions: {}, decor: null, ocr: {},
-    selected: null, current: 0, pageSel: new Set(), fileName,
-  });
-  undoStack.length = 0;
-  redoStack.length = 0;
+// Everything derived from the open document that's keyed by its source files.
+function clearDocCaches() {
   thumbCache.clear();
   widgetCache.clear();
   lineCache.clear();
@@ -427,6 +419,17 @@ function resetDocument(fileName) {
   inspectDocs.clear();
   imageElements.clear();
   noTextHinted.clear();
+}
+
+function resetDocument(fileName) {
+  finishEdit();
+  if (workspace === 'editor') startSession();
+  if (!$('searchbar').hidden) closeSearch();
+  state.sources.forEach((s) => s.pdf.destroy());
+  Object.assign(state, blankDocument(), { fileName });
+  undoStack.length = 0;
+  redoStack.length = 0;
+  clearDocCaches();
   clip = null;
   pagesEl.replaceChildren();
   dirty = false;
@@ -457,6 +460,15 @@ async function openFiles(files, replace, at = state.pages.length) {
 // " after page 3" when pages were added somewhere other than the end.
 const insertedWhere = (at, added) => (at + added === state.pages.length ? '' : at ? ` after page ${at}` : ' at the start');
 
+// pdf.js takes ownership of the buffer it is given, so hand it a copy.
+const openSourcePdf = (bytes) => pdfjsLib.getDocument({
+  data: bytes.slice(),
+  fontExtraProperties: true, // keeps character mappings so edits can reuse the PDF's fonts
+  cMapUrl: `${PDFJS_CDN}cmaps/`,
+  cMapPacked: true,
+  standardFontDataUrl: `${PDFJS_CDN}standard_fonts/`,
+}).promise;
+
 async function loadPdfFiles(files, replace, at = state.pages.length) {
   busy(true, 'Opening…');
   try {
@@ -475,14 +487,7 @@ async function loadPdfFiles(files, replace, at = state.pages.length) {
       }
       let pdf;
       try {
-        // pdf.js takes ownership of the buffer it is given, so hand it a copy.
-        pdf = await pdfjsLib.getDocument({
-          data: bytes.slice(),
-          fontExtraProperties: true, // keeps character mappings so edits can reuse the PDF's fonts
-          cMapUrl: `${PDFJS_CDN}cmaps/`,
-          cMapPacked: true,
-          standardFontDataUrl: `${PDFJS_CDN}standard_fonts/`,
-        }).promise;
+        pdf = await openSourcePdf(bytes);
       } catch (err) {
         toast(err && err.name === 'PasswordException'
           ? `"${file.name}" is password-protected and can't be opened.`
@@ -1389,6 +1394,7 @@ function deleteSelected() {
 }
 
 function updateUI() {
+  scheduleSave();
   const has = state.pages.length > 0;
   document.body.classList.toggle('has-doc', has);
   $('empty').hidden = has;
@@ -1642,7 +1648,7 @@ function startEdit(p, a, isNew, snap) {
   ta.value = a.text;
   Object.assign(ta.style, { left: `${at.x}px`, top: `${at.y}px`, transform: `rotate(${p.rot + (a.angle || 0)}deg)` });
   styleEditor(ta, a);
-  ta.addEventListener('input', () => { a.text = ta.value; styleEditor(ta, a); });
+  ta.addEventListener('input', () => { a.text = ta.value; styleEditor(ta, a); scheduleSave(); });
   ta.addEventListener('keydown', (ev) => {
     ev.stopPropagation();
     const mod = ev.ctrlKey || ev.metaKey;
@@ -1725,7 +1731,7 @@ function startNoteEdit(p, a, isNew, snap) {
   const ta = box.querySelector('textarea');
   ta.value = a.text;
   noteEditing = { pageId: p.id, a, isNew, snap, original: a.text, box };
-  ta.addEventListener('input', () => { a.text = ta.value; });
+  ta.addEventListener('input', () => { a.text = ta.value; scheduleSave(); });
   ta.addEventListener('keydown', (ev) => {
     ev.stopPropagation();
     if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey))) {
@@ -1945,6 +1951,7 @@ const MENU_ACTIONS = {
   open: () => openPicker(),
   add: () => { $('fileMerge').value = ''; $('fileMerge').click(); },
   blank: () => addBlankPage(),
+  close: () => closeDocument(),
   theme: () => cycleTheme(),
 };
 
@@ -2135,7 +2142,7 @@ window.addEventListener('drop', (e) => {
 });
 
 window.addEventListener('beforeunload', (e) => {
-  if (dirty && state.pages.length) { e.preventDefault(); e.returnValue = ''; }
+  if (hasUnsavedWork()) { e.preventDefault(); e.returnValue = ''; }
 });
 
 // Text measurements change once web fonts finish loading.
@@ -2163,4 +2170,5 @@ initOcr();
 initDecor();
 updateUI();
 initTouch();
+initSession();
 initHub();

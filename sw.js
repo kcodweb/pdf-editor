@@ -14,6 +14,7 @@ const APP_SHELL = [
   'textlayer.js',
   'decor.js',
   'structure.js',
+  'session.js',
   'export.js',
   'signature.js',
   'secure.js',

@@ -121,6 +121,7 @@ function createFieldInput(w, key, height) {
 function setFormValue(key, value, source) {
   state.forms[key] = value;
   dirty = true;
+  scheduleSave();
   // The same field can appear on several pages (or duplicated pages): keep them all in sync.
   pagesEl.querySelectorAll('.form-layer').forEach((layer) => syncFormLayer(layer, source));
 }

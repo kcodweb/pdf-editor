@@ -70,8 +70,7 @@ if (NATIVE_APP) {
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       let name = decodeURIComponent(url.split('/').pop().split('?')[0] || 'document');
       if (!/\.pdf$/i.test(name)) name = `${name.replace(/^\d+$/, 'document')}.pdf`;
-      location.hash = '#/edit';
-      await openFiles([new File([bytes], name, { type: 'application/pdf' })], true);
+      await openInEditor([new File([bytes], name, { type: 'application/pdf' })]);
     } catch (err) {
       console.error(err);
       toast(`Couldn't open that file: ${err.message || err}`);

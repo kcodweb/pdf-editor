@@ -485,7 +485,7 @@ async function withQuiet(fn) {
 
 // Loads files into the engine as a fresh document, in the given order.
 async function loadQuietly(files) {
-  dirty = false;
+  useWorkspace('tool'); // the editor's own document is set aside
   await withQuiet(async () => {
     resetDocument('document');
     tv.skipped = [];
@@ -551,20 +551,70 @@ function showView(view) {
   }
 }
 
+let routed = ''; // the address currently shown
+const startPath = location.pathname;
+const startTitle = document.title;
+
 function route() {
-  // Tool pages (e.g. merge-pdf/) open their own tool when there's no route in the address.
-  const id = decodeURIComponent(location.hash.replace(/^#\/?/, '')) || document.body.dataset.defaultTool || '';
   if (tv.running) return;
+  routed = location.href;
+  // Tool pages (e.g. merge-pdf/) open their own tool when there's no route in the address.
+  const id = decodeURIComponent(location.hash.replace(/^#\/?/, '')) || (location.pathname === startPath && document.body.dataset.defaultTool) || '';
   if (id === 'edit') {
+    useWorkspace('editor');
     showView('editor');
-    document.title = 'PDF Editor — PDF Worker';
+    resumeEditor();
   } else if (TOOL_BY_ID[id]) {
     showView('tool');
     openTool(TOOL_BY_ID[id]);
   } else {
     showView('home');
+    renderResume();
     document.title = 'PDF Worker — Free online PDF tools that keep your files private';
   }
+}
+
+// Moves around the app without reloading the page, so open documents stay open.
+function goTo(id) {
+  const url = new URL(id ? `#/${id}` : './', document.baseURI);
+  if (url.href === location.href) { route(); return; }
+  history.pushState(null, '', url);
+  route();
+}
+
+// Opens files in the editor, asking first if that would replace unsaved edits.
+async function openInEditor(files, { quiet = false } = {}) {
+  useWorkspace('editor');
+  if (hasEdits() && !confirm('Open this in the editor? It replaces the document you were editing.')) return false;
+  dirty = false;
+  const before = state.pages;
+  await (quiet ? withQuiet(() => openFiles(files, true)) : openFiles(files, true));
+  if (state.pages === before || !state.pages.length) return false;
+  goTo('edit');
+  return true;
+}
+
+const TOOL_BY_SLUG = Object.fromEntries(Object.entries(TOOL_SLUGS).map(([id, slug]) => [slug, id]));
+
+function initNavigation() {
+  // Tool pages use <base href="../">; pin it down, or it would shift when the address changes.
+  const base = document.querySelector('base');
+  if (base) base.href = base.href;
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('a[href]');
+    if (!link || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || link.target || link.hasAttribute('download')) return;
+    const url = new URL(link.href);
+    const root = new URL('./', document.baseURI);
+    if (url.origin !== root.origin || !url.pathname.startsWith(root.pathname)) return;
+    const rest = url.pathname.slice(root.pathname.length).replace(/\/$/, '');
+    const id = rest ? TOOL_BY_SLUG[rest] : url.hash.replace(/^#\/?/, '');
+    if (id === undefined) return;
+    e.preventDefault();
+    goTo(id);
+  });
+  const changed = () => { if (location.href !== routed) route(); };
+  window.addEventListener('popstate', changed);
+  window.addEventListener('hashchange', changed);
 }
 
 /* ---------------- home ---------------- */
@@ -604,7 +654,7 @@ function openTool(tool) {
   tv.crop = null;
   tv.result = null;
   // A tool's own page keeps its search-friendly title.
-  if (document.body.dataset.defaultTool !== tool.id) document.title = `${tool.name} — PDF Worker`;
+  document.title = document.body.dataset.defaultTool === tool.id ? startTitle : `${tool.name} — PDF Worker`;
   $('toolView').style.setProperty('--tool', catColor(tool.cat));
   $('tvIcon').innerHTML = iconSvg(tool.icon);
   $('tvName').textContent = tool.name;
@@ -629,8 +679,7 @@ function hubDrop(files) {
   else if (document.body.dataset.view === 'tool' && tv.tool && (tv.tool.kind === 'files' || tv.batchMode) && tv.tool.multiple && !$('tvWork').hidden) addFileItems(files);
   else if (document.body.dataset.view === 'home') {
     // Dropping files on the home page opens them in the editor.
-    location.hash = '#/edit';
-    openFiles(files, true);
+    openInEditor(files);
   }
 }
 
@@ -645,10 +694,11 @@ async function acceptFiles(files) {
   if (!tool.multiple) valid = valid.slice(0, 1);
 
   if (tool.kind === 'editor') {
+    useWorkspace('editor');
     const before = state.pages;
     await openFiles(valid, true);
     if (state.pages === before || !state.pages.length) return; // cancelled or failed
-    location.hash = '#/edit';
+    goTo('edit');
     if (tool.then) setTimeout(tool.then, 50);
     return;
   }
@@ -1070,17 +1120,14 @@ function initToolPage() {
     const r = tv.result;
     if (!r || !r.editable) return;
     const file = new File([r.blob], r.name, { type: 'application/pdf' });
-    dirty = false;
-    await withQuiet(() => openFiles([file], true));
-    if (r.fileName) state.fileName = r.fileName;
-    location.hash = '#/edit';
+    if (await openInEditor([file], { quiet: true }) && r.fileName) state.fileName = r.fileName;
   });
   $('tvNext').addEventListener('click', (e) => {
     const link = e.target.closest('[data-next]');
     if (!link || !tv.result) return;
     e.preventDefault();
     tv.carry = new File([tv.result.blob], tv.result.name, { type: tv.result.blob.type });
-    location.hash = `#/${link.dataset.next}`;
+    goTo(link.dataset.next);
   });
 }
 
@@ -1126,6 +1173,7 @@ async function runTool() {
   const tool = tv.tool;
   if (!tool || tv.running) return;
   tv.running = true;
+  useWorkspace('tool');
   showProgress(true, 'Working…');
   try {
     const result = tv.batchMode ? await runBatch(tool) : await tool.run();
@@ -1142,6 +1190,7 @@ async function runTool() {
   } finally {
     tv.running = false;
     showProgress(false);
+    if (location.href !== routed) route(); // Back was pressed while it was running
   }
 }
 
@@ -1177,6 +1226,6 @@ function initHub() {
   initToolPage();
   initCropDrag();
 
-  window.addEventListener('hashchange', route);
+  initNavigation();
   route();
 }

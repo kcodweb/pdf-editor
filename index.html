@@ -57,6 +57,7 @@
           Get the Android app (APK)
         </a>
       </div>
+      <div class="resume" hidden></div>
       <div class="cat-row" id="homeCats"></div>
       <div class="tool-grid" id="homeGrid"></div>
       <p class="muted home-empty" id="homeEmpty" hidden>No tools match your search.</p>
@@ -166,6 +167,7 @@
         <button role="menuitem" data-menu="export-images" data-needs-doc>Save pages as images…</button>
         <button role="menuitem" data-menu="split" data-needs-doc>Split PDF…</button>
         <hr>
+        <button role="menuitem" data-menu="close" data-needs-doc>Close file</button>
         <button role="menuitem" data-menu="theme" id="menuTheme">Theme: System</button>
         <button role="menuitem" data-menu="shortcuts">Keyboard shortcuts<kbd>?</kbd></button>
       </div>
@@ -283,6 +285,7 @@
         <button class="btn primary big" id="btnOpen2">Choose a PDF or images</button>
         <button class="btn link" id="btnBlank2">or start with a blank page</button>
         <p class="muted">You can also drop files anywhere on this page.</p>
+        <div class="resume" hidden></div>
       </div>
     </div>
     <div class="pages" id="pages"></div>
@@ -300,7 +303,7 @@
   </div>
 </div>
 
-<footer class="statusbar"><span id="hint"></span><span id="pageInfo"></span></footer>
+<footer class="statusbar"><span id="hint"></span><span id="saveState"></span><span id="pageInfo"></span></footer>
 </div>
 
 <!-- Password -->
@@ -595,6 +598,7 @@
 <script src="secure.js"></script>
 <script src="convert.js"></script>
 <script src="tools2.js"></script>
+<script src="session.js"></script>
 <script src="tool-slugs.js"></script>
 <script src="hub.js"></script>
 <script src="native.js"></script>
