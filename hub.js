@@ -56,6 +56,28 @@ const tv = { tool: null, files: [], sel: new Set(), result: null, carry: null, r
 
 /* ---------------- tool catalog ---------------- */
 
+// Typing or clicking which pages to use (Remove pages, Extract pages).
+const PICK_OPTIONS = `
+      <label class="stack-field"><span>Pages</span><input id="tvPages" class="text-input" placeholder="e.g. 1-3, 8" spellcheck="false" autocomplete="off"></label>
+      <div class="btn-row pick-row"><button type="button" class="btn sm" data-pick="all">All</button><button type="button" class="btn sm" data-pick="odd">Odd</button><button type="button" class="btn sm" data-pick="even">Even</button><button type="button" class="btn sm" data-pick="none">None</button></div>`;
+function syncPicked() {
+  const input = $('tvPages');
+  if (document.activeElement !== input) {
+    input.value = rangesText(state.pages.map((p, i) => (tv.sel.has(p.id) ? i + 1 : 0)).filter(Boolean));
+    input.classList.remove('invalid');
+  }
+  document.querySelectorAll('#tvMain .pg-card').forEach((card) => card.classList.toggle('selected', tv.sel.has(card.dataset.id)));
+}
+// [1, 2, 3, 8] -> "1-3, 8"
+function rangesText(numbers) {
+  const out = [];
+  for (const n of numbers) {
+    const last = out[out.length - 1];
+    if (last && last[1] === n - 1) last[1] = n; else out.push([n, n]);
+  }
+  return out.map(([a, b]) => (a === b ? a : `${a}-${b}`)).join(', ');
+}
+
 const TOOLS = [
   {
     id: 'merge', cat: 'organize', icon: 'merge', name: 'Merge PDF', accept: 'pdfimg', multiple: true, kind: 'files',
@@ -105,10 +127,11 @@ const TOOLS = [
     id: 'remove-pages', cat: 'organize', icon: 'remove', name: 'Remove pages', accept: 'pdf', kind: 'pages', select: 'remove',
     desc: 'Delete pages you don\'t need. Click the pages to remove.',
     cta: 'Remove pages', next: ['compress', 'merge'],
-    options: () => '<p class="muted small" id="tvSelInfo">Click pages to mark them for removal.</p>',
+    options: () => `<p class="muted small" id="tvSelInfo"></p>${PICK_OPTIONS}`,
     onOptions: () => {
       const n = tv.sel.size;
-      $('tvSelInfo').textContent = n ? `${pages(n)} will be removed.` : 'Click pages to mark them for removal.';
+      syncPicked();
+      $('tvSelInfo').textContent = n === state.pages.length ? 'At least one page has to stay.' : n ? `${pages(n)} will be removed.` : 'Click the pages to remove, or type their numbers. Shift-click picks a range.';
       $('tvRun').disabled = !n || n === state.pages.length;
       $('tvRun').textContent = n ? `Remove ${pages(n)}` : 'Remove pages';
     },
@@ -123,11 +146,12 @@ const TOOLS = [
     desc: 'Pick pages and save them as a new PDF.',
     cta: 'Extract pages', next: ['merge', 'compress'],
     options: () => `
-      <p class="muted small" id="tvSelInfo">Click the pages you want.</p>
+      <p class="muted small" id="tvSelInfo"></p>${PICK_OPTIONS}
       <label class="check"><input type="checkbox" id="tvSeparate"> Save each page as a separate PDF</label>`,
     onOptions: () => {
       const n = tv.sel.size;
-      $('tvSelInfo').textContent = n ? `${pages(n)} selected.` : 'Click the pages you want.';
+      syncPicked();
+      $('tvSelInfo').textContent = n ? `${pages(n)} selected.` : 'Click the pages you want, or type their numbers. Shift-click picks a range.';
       $('tvRun').disabled = !n;
     },
     run: async () => {
@@ -144,7 +168,7 @@ const TOOLS = [
     id: 'organize', cat: 'organize', icon: 'organize', name: 'Organize pages', accept: 'pdfimg', multiple: true, kind: 'pages', reorder: true,
     desc: 'Drag pages into a new order, insert another PDF between pages, rotate or delete them.',
     cta: 'Save PDF', next: ['compress', 'page-numbers', 'edit'],
-    options: () => '<p class="muted small">Drag pages to reorder. Use the + between pages to insert another PDF, images or a blank page there. Hover a page to rotate or delete it.</p><button type="button" class="btn" id="tvAddMore">Add files at the end</button>',
+    options: () => '<p class="muted small">Drag pages to reorder. Use the + between pages to insert another PDF, images or a blank page there. Hover a page to rotate or delete it.</p><button type="button" class="btn" id="tvAddMore">Add files at the end</button><button type="button" class="btn" id="tvUndo" disabled>Undo</button>',
     run: async () => pdfResult(await buildFinalPdf(state.pages, {}), `${state.fileName}-organized.pdf`, 'Your PDF is ready', pages(state.pages.length)),
   },
   {
@@ -153,7 +177,7 @@ const TOOLS = [
     cta: 'Save PDF', next: ['compress', 'merge'],
     options: () => `
       <p class="muted small">Click a page to rotate it clockwise, or rotate every page at once:</p>
-      <div class="btn-row"><button type="button" class="btn" id="tvRotL">⟲ All left</button><button type="button" class="btn" id="tvRotR">All right ⟳</button></div>`,
+      <div class="btn-row"><button type="button" class="btn" id="tvRotL">⟲ All left</button><button type="button" class="btn" id="tvRotR">All right ⟳</button></div><button type="button" class="btn" id="tvUndo" disabled>Undo</button>`,
     run: async () => pdfResult(await buildFinalPdf(state.pages, {}), `${state.fileName}-rotated.pdf`, 'Pages rotated', pages(state.pages.length)),
   },
   {
@@ -274,7 +298,7 @@ const TOOLS = [
     },
   },
   {
-    id: 'excel-to-pdf', cat: 'to-pdf', icon: 'sheet', name: 'Excel to PDF', accept: 'sheet', kind: 'files',
+    id: 'excel-to-pdf', cat: 'to-pdf', icon: 'sheet', name: 'Excel to PDF', accept: 'sheet', multiple: true, kind: 'files',
     desc: 'Convert spreadsheets (.xlsx, .xls, .csv, .ods) to PDF, every sheet included.',
     cta: 'Convert to PDF', next: ['compress', 'merge'],
     options: () => `
@@ -283,24 +307,17 @@ const TOOLS = [
       <label class="check"><input type="checkbox" id="tvSheetHeader" checked> Repeat the first row on every page</label>
       <label class="check"><input type="checkbox" id="tvSheetGrid" checked> Show gridlines</label>
       <p class="muted small">Wide sheets are scaled to fit the page width. Cell colors and charts aren't included.</p>`,
-    run: async () => {
-      const file = tv.files[0].file;
-      const bytes = await sheetsToPdf(file, { orientation: $('tvSheetOrient').value, repeatHeader: $('tvSheetHeader').checked, gridlines: $('tvSheetGrid').checked });
-      const name = file.name.replace(/\.[^.]+$/, '');
-      return pdfResult(bytes, `${name}.pdf`, 'Your spreadsheet is now a PDF', null, name);
+    run: () => {
+      const opts = { orientation: $('tvSheetOrient').value, repeatHeader: $('tvSheetHeader').checked, gridlines: $('tvSheetGrid').checked };
+      return convertEach((file) => sheetsToPdf(file, opts), 'Your spreadsheet is now a PDF');
     },
   },
   {
-    id: 'word-to-pdf', cat: 'to-pdf', icon: 'word', name: 'Word to PDF', accept: 'docx', kind: 'files',
+    id: 'word-to-pdf', cat: 'to-pdf', icon: 'word', name: 'Word to PDF', accept: 'docx', multiple: true, kind: 'files',
     desc: 'Convert Word documents (.docx) to PDF, with searchable text.',
     cta: 'Convert to PDF', next: ['compress', 'merge', 'protect'],
     options: () => '<p class="muted small">Pages are laid out in your browser. Fonts that aren\'t installed on this device are replaced with similar ones, so check the result before sharing.</p>',
-    run: async () => {
-      const file = tv.files[0].file;
-      const bytes = await docxToPdf(file);
-      const name = file.name.replace(/\.docx$/i, '');
-      return pdfResult(bytes, `${name}.pdf`, 'Your document is now a PDF', null, name);
-    },
+    run: () => convertEach(docxToPdf, 'Your document is now a PDF'),
   },
   {
     id: 'pdf-to-jpg', cat: 'from-pdf', icon: 'toImage', name: 'PDF to JPG / PNG', accept: 'pdf', kind: 'single', multiple: true, batch: true,
@@ -326,7 +343,7 @@ const TOOLS = [
     desc: 'Turn a PDF into an editable Word document (.docx).',
     cta: 'Convert to Word', next: ['pdf-to-text', 'compress'],
     options: () => `
-      <p class="muted small">Text, headings and bold/italic styles come across as editable paragraphs. Complex layouts and tables become plain paragraphs, and pages without text are added as pictures.</p>
+      <p class="muted small">Text, headings, bold/italic styles and tables come across editable. Complex layouts are simplified, and pages without text are added as pictures.</p>
       <label class="check"><input type="checkbox" id="tvOcr" checked> Recognize text in scanned pages (OCR)</label>
       <label class="stack-field"><span>Scan language</span>${languageSelect('tvLang')}</label>`,
     run: async () => {
@@ -418,12 +435,14 @@ const TOOLS = [
     options: () => `
       <label class="stack-field"><span>Password</span><input type="password" id="tvPw" class="text-input" autocomplete="new-password"></label>
       <label class="stack-field"><span>Repeat password</span><input type="password" id="tvPw2" class="text-input" autocomplete="new-password"></label>
+      <label class="check"><input type="checkbox" id="tvPwShow"> Show password</label>
       <p class="muted small error-text" id="tvPwInfo"></p>
       <div class="opt-title">Allow people who open it to</div>
       <label class="check"><input type="checkbox" id="tvAllowPrint" checked> Print</label>
       <label class="check"><input type="checkbox" id="tvAllowCopy" checked> Copy text</label>
       <label class="check"><input type="checkbox" id="tvAllowEdit"> Edit and fill forms</label>`,
     onOptions: () => {
+      $('tvPw').type = $('tvPw2').type = $('tvPwShow').checked ? 'text' : 'password';
       const a = $('tvPw').value;
       const b = $('tvPw2').value;
       $('tvPwInfo').textContent = a && b && a !== b ? "Passwords don't match." : '';
@@ -459,6 +478,37 @@ const TOOLS = [
     run: async () => pdfResult(state.sources[0].bytes, `${state.fileName}-unlocked.pdf`, 'Your PDF is unlocked', 'No password or restrictions'),
   },
 ];
+// Other words people search for.
+const KEYWORDS = {
+  'merge': 'combine join append concatenate put together',
+  'split': 'separate divide cut parts',
+  'remove-pages': 'delete cut pages',
+  'extract-pages': 'save copy get pages',
+  'organize': 'reorder arrange sort move insert pages',
+  'rotate': 'turn flip landscape portrait sideways',
+  'crop': 'trim margins cut',
+  'n-up': '2 per sheet handout booklet print multiple',
+  'compress': 'reduce shrink smaller size optimize mb email',
+  'grayscale': 'black and white b&w greyscale mono',
+  'ocr': 'scan recognize searchable image to text',
+  'jpg-to-pdf': 'jpeg png photo picture image to pdf convert heic',
+  'excel-to-pdf': 'xlsx xls csv spreadsheet table convert',
+  'word-to-pdf': 'docx doc document convert',
+  'pdf-to-jpg': 'jpeg png image picture export convert',
+  'pdf-to-word': 'docx doc editable convert',
+  'pdf-to-text': 'txt copy extract words',
+  'compare': 'diff difference versions changes',
+  'metadata': 'title author keywords info',
+  'edit': 'change modify write type text',
+  'sign': 'signature esign initials',
+  'fill-forms': 'form field complete',
+  'annotate': 'highlight comment note draw underline',
+  'page-numbers': 'header footer numbering',
+  'watermark': 'stamp confidential draft logo',
+  'redact': 'black out hide censor remove sensitive',
+  'protect': 'password encrypt lock secure',
+  'unlock': 'remove password decrypt open',
+};
 const TOOL_BY_ID = Object.fromEntries(TOOLS.map((t) => [t.id, t]));
 
 /* ---------------- helpers ---------------- */
@@ -506,6 +556,16 @@ function pdfResult(bytes, name, title, detail, fileName, editable = true) {
   return { blob, name, title, detail: full, editable, fileName };
 }
 
+// Word/Excel to PDF: one file gives a PDF, several give a ZIP of PDFs.
+async function convertEach(convert, title) {
+  const baseName = (file) => file.name.replace(/\.[^.]+$/, '');
+  if (tv.files.length === 1) {
+    const { file } = tv.files[0];
+    return pdfResult(await convert(file), `${baseName(file)}.pdf`, title, null, baseName(file));
+  }
+  return zipEach(async ({ file }) => ({ blob: new Blob([await convert(file)]), name: `${baseName(file)}.pdf` }), 'converted-to-pdf');
+}
+
 async function maybeOcr() {
   if (!$('tvOcr').checked) return;
   const textless = await pagesWithoutText();
@@ -544,7 +604,6 @@ function showView(view) {
   $('homeView').hidden = view !== 'home';
   $('toolView').hidden = view !== 'tool';
   if (view === 'editor') {
-    document.title = state.pages.length ? `${state.fileName} — PDF Worker` : 'PDF Editor — PDF Worker';
     requestAnimationFrame(() => { renderVisible(); updateCurrent(); });
   } else {
     $('siteScroll').scrollTop = 0;
@@ -563,6 +622,7 @@ function route() {
   if (id === 'edit') {
     useWorkspace('editor');
     showView('editor');
+    updateUI();
     resumeEditor();
   } else if (TOOL_BY_ID[id]) {
     showView('tool');
@@ -620,11 +680,13 @@ function initNavigation() {
 /* ---------------- home ---------------- */
 
 function renderHome(filter = 'all', query = '') {
-  const q = query.trim().toLowerCase();
+  const words = query.trim().toLowerCase().split(/\s+/).filter((w) => w && !['to', 'a', 'the', 'pdf'].includes(w));
   const grid = $('homeGrid');
   grid.replaceChildren();
   const tools = TOOLS.filter((t) => (filter === 'all' || t.cat === filter)
-    && (!q || `${t.name} ${t.desc}`.toLowerCase().includes(q)));
+    && words.every((w) => `${t.name} ${t.desc} ${KEYWORDS[t.id] || ''}`.toLowerCase().includes(w)));
+  // Best match first: the tool's own name counts more than its description.
+  if (words.length) tools.sort((a, b) => words.filter((w) => b.name.toLowerCase().includes(w)).length - words.filter((w) => a.name.toLowerCase().includes(w)).length);
   for (const t of tools) {
     const a = document.createElement('a');
     a.className = 'tool-card';
@@ -793,6 +855,13 @@ function wireOptions() {
   const tool = tv.tool;
   const refresh = () => tool.onOptions && tool.onOptions();
   $('tvOptions').oninput = (e) => {
+    if (e.target.id === 'tvPages') {
+      try {
+        const indices = e.target.value.trim() ? parseRanges(e.target.value, state.pages.length).flat() : [];
+        tv.sel = new Set(indices.map((i) => state.pages[i].id));
+        e.target.classList.remove('invalid');
+      } catch { e.target.classList.add('invalid'); }
+    }
     if (e.target.id === 'tvRanges') document.querySelector('input[name=tvSplit][value=ranges]').checked = true;
     if (e.target.id === 'tvEvery') document.querySelector('input[name=tvSplit][value=every]').checked = true;
     refresh();
@@ -800,10 +869,17 @@ function wireOptions() {
   $('tvOptions').onchange = refresh;
   $('tvOptions').onclick = (e) => {
     const id = e.target.closest('button')?.id;
+    const pick = e.target.closest('[data-pick]')?.dataset.pick;
+    if (pick) {
+      tv.sel = new Set(state.pages.filter((_, i) => pick === 'all' || (pick === 'odd' && i % 2 === 0) || (pick === 'even' && i % 2 === 1)).map((p) => p.id));
+      refresh();
+    }
+    if (id === 'tvUndo') { undo(); renderPageGrid(); }
     if (id === 'tvAddMore') { $('tvInput').dataset.append = '1'; $('tvInput').click(); }
     if (id === 'tvCropAuto') autoCropBox();
     if (id === 'tvCropReset') { tv.crop.box = { l: 0, t: 0, r: 1, b: 1 }; positionCropBox(); }
     if (id === 'tvRotL' || id === 'tvRotR') {
+      pushHistory();
       state.pages.forEach((p) => { p.rot = (p.rot + (id === 'tvRotR' ? 90 : 270)) % 360; });
       renderAll();
       renderPageGrid();
@@ -821,7 +897,7 @@ function renderFileList() {
     card.draggable = tv.files.length > 1;
     card.dataset.id = item.id;
     card.innerHTML = `
-      <div class="file-thumb">${item.thumb ? `<img alt="" src="${item.thumb}">` : iconSvg(item.docx ? 'word' : 'sheet')}</div>
+      <div class="file-thumb">${item.thumb ? `<img alt="" src="${item.thumb}">` : iconSvg(item.docx ? 'word' : /\.pdf$/i.test(item.file.name) ? 'text' : 'sheet')}</div>
       <div class="file-name" title="${escapeHtml(item.file.name)}">${escapeHtml(item.file.name)}</div>
       <div class="file-info${item.broken ? ' error-text' : ''}">${escapeHtml(item.info)}</div>
       ${tv.files.length > 1 || tv.tool.fileLabels ? `<span class="file-order">${tv.tool.fileLabels?.[i] ?? i + 1}</span>` : ''}
@@ -968,6 +1044,7 @@ function renderSingle() {
 }
 
 function renderPageGrid() {
+  if ($('tvUndo')) $('tvUndo').disabled = !undoStack.length;
   const tool = tv.tool;
   const main = $('tvMain');
   main.className = `tv-main page-grid${tool.select === 'remove' ? ' mode-remove' : ''}${tool.select === 'pick' ? ' mode-pick' : ''}${tool.reorder ? ' can-insert' : ''}`;
@@ -1012,7 +1089,7 @@ function markCardDrop(at) {
 // Reorders a file card or page card on a tool page (mouse drag-and-drop or long-press on touch).
 function hubMoveItem(dragId, targetId, after) {
   if (!tv.tool || !tv.tool.reorder && tv.tool.kind !== 'files') return;
-  const list = tv.tool.kind === 'files' ? tv.files : state.pages;
+  const list = tv.tool.kind === 'files' ? tv.files : [...state.pages];
   const from = list.findIndex((x) => x.id === dragId);
   if (from < 0 || dragId === targetId) return;
   const [moved] = list.splice(from, 1);
@@ -1020,8 +1097,11 @@ function hubMoveItem(dragId, targetId, after) {
   if (to < 0) { list.splice(from, 0, moved); return; }
   if (after) to++;
   list.splice(to, 0, moved);
-  if (tv.tool.kind === 'files') renderFileList();
-  else { renderAll(); renderPageGrid(); }
+  if (tv.tool.kind === 'files') { renderFileList(); return; }
+  pushHistory();
+  state.pages = list;
+  renderAll();
+  renderPageGrid();
 }
 
 function initToolPage() {
@@ -1063,16 +1143,22 @@ function initToolPage() {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'del') {
       if (state.pages.length === 1) { toast('A PDF needs at least one page.'); return; }
+      pushHistory();
       state.pages = state.pages.filter((x) => x !== p);
       renderAll();
       renderPageGrid();
     } else if (act === 'rotl' || act === 'rotr' || tool.rotateOnClick) {
+      pushHistory();
       p.rot = (p.rot + (act === 'rotl' ? 270 : 90)) % 360;
       renderAll();
       renderPageGrid();
     } else if (tool.select) {
-      if (tv.sel.has(p.id)) tv.sel.delete(p.id); else tv.sel.add(p.id);
-      card.classList.toggle('selected', tv.sel.has(p.id));
+      const from = state.pages.findIndex((x) => x.id === tv.lastPicked);
+      const to = state.pages.indexOf(p);
+      if (e.shiftKey && from >= 0) for (let i = Math.min(from, to); i <= Math.max(from, to); i++) tv.sel.add(state.pages[i].id);
+      else if (tv.sel.has(p.id)) tv.sel.delete(p.id);
+      else tv.sel.add(p.id);
+      tv.lastPicked = p.id;
       tool.onOptions?.();
     }
   });
@@ -1113,6 +1199,12 @@ function initToolPage() {
 
   $('tvReset').addEventListener('click', () => openTool(tv.tool));
   $('tvAgain').addEventListener('click', () => openTool(tv.tool));
+  $('tvChange').addEventListener('click', () => { setStage('work'); tv.tool.onOptions?.(); });
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || isTyping(e.target) || !$('tvUndo') || $('tvUndo').disabled || document.body.dataset.view !== 'tool' || $('tvWork').hidden) return;
+    e.preventDefault();
+    $('tvUndo').click();
+  });
   $('tvRun').addEventListener('click', runTool);
   $('tvDownload').addEventListener('click', () => { if (tv.result) saveBlob(tv.result.blob, tv.result.name); });
   $('tvShare').addEventListener('click', () => { if (tv.result && window.shareBlob) window.shareBlob(tv.result.blob, tv.result.name); });
@@ -1131,8 +1223,15 @@ function initToolPage() {
   });
 }
 
-// Runs a one-file tool on every file in the list and bundles the results in a ZIP.
-async function runBatch(tool) {
+// Runs a one-file tool on every file in the list.
+const runBatch = (tool) => zipEach(async (item) => {
+  await loadQuietly([item.file]);
+  if (!state.pages.length) throw new Error("couldn't be opened");
+  return tool.run();
+}, tool.id);
+
+// Calls work(item) -> { blob, name } for each chosen file and bundles the results in a ZIP.
+async function zipEach(work, zipName) {
   const zip = new JSZip();
   const used = new Set();
   const failed = [];
@@ -1145,9 +1244,7 @@ async function runBatch(tool) {
       progress(item.file.name, 0);
       await checkpoint();
       try {
-        await loadQuietly([item.file]);
-        if (!state.pages.length) throw new Error("couldn't be opened");
-        const r = await tool.run();
+        const r = await work(item);
         let name = r.name;
         for (let k = 2; used.has(name.toLowerCase()); k++) name = r.name.replace(/(\.[^.]+)$/, ` (${k})$1`);
         used.add(name.toLowerCase());
@@ -1166,7 +1263,7 @@ async function runBatch(tool) {
   if (!done) throw new Error('none of the files could be processed');
   const blob = await zipBlob(zip);
   const detail = `${done} file${done === 1 ? '' : 's'} in a ZIP · ${formatBytes(blob.size)}${failed.length ? ` · skipped: ${failed.join(', ')}` : ''}`;
-  return { blob, name: `${tool.id}-${done}-files.zip`, title: `${done} of ${count} files done`, detail };
+  return { blob, name: `${zipName}-${done}-files.zip`, title: `${done} of ${count} files done`, detail };
 }
 
 async function runTool() {
@@ -1222,6 +1319,7 @@ function initHub() {
     renderHome(filter, $('homeSearch').value);
   });
   $('homeSearch').addEventListener('input', () => renderHome(filter, $('homeSearch').value));
+  $('homeSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter' && $('homeSearch').value.trim()) $('homeGrid').querySelector('a')?.click(); });
   renderHome();
   initToolPage();
   initCropDrag();

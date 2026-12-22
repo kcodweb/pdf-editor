@@ -135,6 +135,7 @@ async function buildTextLayer(el, p) {
   sizeTextLayer(el, p);
   const lines = await getLines(p);
   if (!el.isConnected) return;
+  linesReady.set(ocrKey(p), lines);
   layer.style.width = `${p.baseW}px`;
   layer.style.height = `${p.baseH}px`;
   lines.forEach((l, i) => {

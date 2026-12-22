@@ -378,6 +378,10 @@ async function drawAnnotations(out, page, p, fonts, images) {
   page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...m));
 
   for (const a of p.annots) {
+    if (a.opacity < 1) {
+      const gs = page.node.newExtGState('PwOpacity', out.context.obj({ Type: 'ExtGState', ca: a.opacity, CA: a.opacity }));
+      page.pushOperators(pushGraphicsState(), PDFLib.setGraphicsState(gs));
+    }
     if (a.type === 'text') {
       if (a.angle) {
         // Draw in the text's own frame: turn by `angle` about the base origin (y-down), expressed
@@ -419,9 +423,9 @@ async function drawAnnotations(out, page, p, fonts, images) {
       } else if (a.kind === 'redact') {
         page.drawRectangle({ ...box, color: rgb(0, 0, 0) });
       } else if (a.kind === 'ellipse') {
-        page.drawEllipse({ x: a.x + a.w / 2, y: Bh - a.y - a.h / 2, xScale: a.w / 2, yScale: a.h / 2, borderColor: hexToRgb(a.color), borderWidth: a.width });
+        page.drawEllipse({ x: a.x + a.w / 2, y: Bh - a.y - a.h / 2, xScale: a.w / 2, yScale: a.h / 2, color: a.fill ? hexToRgb(a.fill) : undefined, borderColor: hexToRgb(a.color), borderWidth: a.width });
       } else {
-        page.drawRectangle({ ...box, borderColor: hexToRgb(a.color), borderWidth: a.width });
+        page.drawRectangle({ ...box, color: a.fill ? hexToRgb(a.fill) : undefined, borderColor: hexToRgb(a.color), borderWidth: a.width });
       }
     } else if (a.type === 'line') {
       const geo = lineGeometry(a);
@@ -455,9 +459,17 @@ async function drawAnnotations(out, page, p, fonts, images) {
         images.set(a.imageId, img);
       }
       page.drawImage(img, { x: a.x, y: Bh - a.y - a.h, width: a.w, height: a.h });
+    } else if (a.type === 'markup') {
+      for (const q of a.quads) {
+        const r = quadRect(q);
+        const { y, width } = quadLine(a.kind, q);
+        if (a.kind === 'highlight') page.drawRectangle({ x: r.x, y: Bh - r.y - r.h, width: r.w, height: r.h, color: hexToRgb(a.color), opacity: 0.4, blendMode: BlendMode ? BlendMode.Multiply : undefined });
+        else page.drawLine({ start: { x: q.x, y: Bh - y }, end: { x: q.x + q.w, y: Bh - y }, thickness: width, color: hexToRgb(a.color) });
+      }
     } else if (a.type === 'note') {
       notes.push(a);
     }
+    if (a.opacity < 1) page.pushOperators(popGraphicsState());
   }
   page.pushOperators(popGraphicsState());
   for (const a of notes) addCommentAnnotation(out, page, a, m, Bh);
@@ -584,56 +596,137 @@ async function inflate(bytes) {
 
 // Re-encodes large photos and bitmap images as smaller JPEGs. Text and vector content is untouched.
 // JPEGs are always candidates; lossless (Flate) images only when they're big enough to matter.
+const deflate = async (bytes) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+
+// { components, palette? } for the color spaces that can be converted to JPEG, else null.
+function colorSpaceOf(dict) {
+  const { PDFName, PDFArray, PDFRawStream, PDFString, PDFHexString } = PDFLib;
+  const read = (cs) => {
+    const kind = cs instanceof PDFArray ? String(cs.lookup(0)) : String(cs);
+    if (['/DeviceRGB', '/CalRGB'].includes(kind)) return { components: 3 };
+    if (['/DeviceGray', '/CalGray'].includes(kind)) return { components: 1 };
+    if (kind === '/ICCBased') {
+      const n = cs.lookup(1)?.dict?.lookup(PDFName.of('N'))?.asNumber();
+      return n === 1 || n === 3 ? { components: n } : null; // 4 = CMYK
+    }
+    if (kind === '/Indexed') {
+      const base = read(cs.lookup(1));
+      const table = cs.lookup(3);
+      if (!base || base.palette) return null;
+      if (table instanceof PDFString || table instanceof PDFHexString) return { ...base, palette: table.asBytes() };
+      if (table instanceof PDFRawStream && !table.dict.has(PDFName.of('Filter'))) return { ...base, palette: table.contents };
+    }
+    return null;
+  };
+  return read(dict.lookup(PDFName.of('ColorSpace')));
+}
+
+// An image's decompressed 8-bit samples, undoing PNG/TIFF row prediction; null if it's in another form.
+async function imageSamples(obj, dict, filterName, w, h, components) {
+  const { PDFName, PDFDict, PDFArray } = PDFLib;
+  if (dict.lookup(PDFName.of('BitsPerComponent'))?.asNumber() !== 8) return null;
+  const raw = filterName ? await inflate(obj.contents) : obj.contents;
+  let parms = dict.lookup(PDFName.of('DecodeParms'));
+  if (parms instanceof PDFArray) parms = parms.lookup(0);
+  const get = (key, fallback) => (parms instanceof PDFDict ? parms.lookup(PDFName.of(key))?.asNumber() ?? fallback : fallback);
+  const predictor = filterName ? get('Predictor', 1) : 1;
+  const row = w * components;
+  if (predictor < 2) return raw.length >= row * h ? raw : null;
+  if (get('Colors', 1) !== components || get('Columns', 1) !== w || get('BitsPerComponent', 8) !== 8) return null;
+  const out = new Uint8Array(row * h);
+  if (predictor === 2) {
+    if (raw.length < out.length) return null;
+    for (let i = 0; i < out.length; i++) out[i] = raw[i] + (i % row >= components ? out[i - components] : 0);
+    return out;
+  }
+  if (raw.length < (row + 1) * h) return null;
+  for (let y = 0; y < h; y++) {
+    const type = raw[y * (row + 1)];
+    const from = y * (row + 1) + 1;
+    const at = y * row;
+    for (let x = 0; x < row; x++) {
+      const left = x >= components ? out[at + x - components] : 0;
+      const up = y ? out[at + x - row] : 0;
+      let add = 0;
+      if (type === 1) add = left;
+      else if (type === 2) add = up;
+      else if (type === 3) add = (left + up) >> 1;
+      else if (type === 4) {
+        const corner = y && x >= components ? out[at + x - row - components] : 0;
+        const p = left + up - corner;
+        const [a, b, c] = [Math.abs(p - left), Math.abs(p - up), Math.abs(p - corner)];
+        add = a <= b && a <= c ? left : b <= c ? up : corner;
+      }
+      out[at + x] = raw[from + x] + add;
+    }
+  }
+  return out;
+}
+
 async function compressImages(out, level) {
-  const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFNumber } = PDFLib;
+  const { PDFName, PDFArray, PDFRawStream, PDFNumber } = PDFLib;
   const { maxDim, quality } = level === 'strong' ? { maxDim: 1200, quality: 0.55 } : { maxDim: 2000, quality: 0.75 };
   const name = (n) => PDFName.of(n);
 
+  // Page text and drawings that were stored without any compression.
+  for (const [ref, obj] of out.context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream) || obj.dict.has(name('Filter')) || String(obj.dict.get(name('Subtype'))) === '/Image' || obj.contents.length < 500) continue;
+    const packed = await deflate(obj.contents);
+    if (packed.length > obj.contents.length * 0.95) continue;
+    const dict = obj.dict.clone(out.context);
+    dict.set(name('Filter'), name('FlateDecode'));
+    out.context.assign(ref, PDFRawStream.of(dict, packed));
+  }
+
   const objects = [...out.context.enumerateIndirectObjects()];
+  // Transparency masks look like images but must stay grayscale: leave them alone.
+  const masks = new Set(objects.flatMap(([, o]) => (o instanceof PDFRawStream ? [o.dict.get(name('SMask')), o.dict.get(name('Mask'))] : [])));
   for (const [n, [ref, obj]] of objects.entries()) {
-    if (!(obj instanceof PDFRawStream)) continue;
+    if (!(obj instanceof PDFRawStream) || masks.has(ref)) continue;
     const dict = obj.dict;
     if (String(dict.get(name('Subtype'))) !== '/Image') continue;
     progress('Shrinking images…', n / objects.length);
     await checkpoint();
     const filter = dict.lookup(name('Filter'));
-    const filterName = filter instanceof PDFArray ? (filter.size() === 1 ? String(filter.get(0)) : '') : String(filter);
-    if (!['/DCTDecode', '/FlateDecode'].includes(filterName) || dict.has(name('Decode')) || dict.has(name('ImageMask'))) continue;
-    const cs = dict.lookup(name('ColorSpace'));
-    const csName = cs instanceof PDFArray ? String(cs.get(0)) : String(cs);
-    if (!['/DeviceRGB', '/DeviceGray', '/ICCBased', '/CalRGB', '/CalGray'].includes(csName)) continue;
-    let components = /Gray/.test(csName) ? 1 : 3;
-    if (csName === '/ICCBased') {
-      const icc = cs.lookup(1);
-      const n = icc && icc.dict && icc.dict.lookup(name('N'));
-      if (n && n.asNumber() === 4) continue; // CMYK
-      if (n) components = n.asNumber();
-    }
-    if (obj.contents.length < 50000) continue;
+    const filterName = !filter ? '' : filter instanceof PDFArray ? (filter.size() === 1 ? String(filter.get(0)) : 'several') : String(filter);
+    if (!['', '/DCTDecode', '/FlateDecode'].includes(filterName) || dict.has(name('Decode')) || dict.has(name('ImageMask'))) continue;
+    const space = colorSpaceOf(dict);
+    if (!space || obj.contents.length < 20000) continue;
 
     try {
       let source;
       if (filterName === '/DCTDecode') {
         source = await createImageBitmap(new Blob([obj.contents], { type: 'image/jpeg' }));
       } else {
-        // Raw 8-bit pixels without PNG predictors; images with a soft mask keep it (/SMask stays).
-        const parms = dict.lookup(name('DecodeParms'));
-        const predictor = parms instanceof PDFDict ? parms.lookup(name('Predictor')) : null;
-        const bpc = dict.lookup(name('BitsPerComponent'));
-        if ((predictor && predictor.asNumber() > 1) || !bpc || bpc.asNumber() !== 8) continue;
+        // Images with a soft mask keep it (/SMask stays).
         const w = dict.lookup(name('Width')).asNumber();
         const h = dict.lookup(name('Height')).asNumber();
-        const tooBig = Math.max(w, h) > maxDim;
-        if (!tooBig && level !== 'strong') continue;
-        const raw = await inflate(obj.contents);
-        if (raw.length < w * h * components) continue;
+        const raw = await imageSamples(obj, dict, filterName, w, h, space.palette ? 1 : space.components);
+        if (!raw) continue;
         const pixels = new ImageData(w, h);
-        for (let i = 0, j = 0; i < w * h; i++, j += components) {
-          const k = i * 4;
-          pixels.data[k] = raw[j];
-          pixels.data[k + 1] = components === 3 ? raw[j + 1] : raw[j];
-          pixels.data[k + 2] = components === 3 ? raw[j + 2] : raw[j];
-          pixels.data[k + 3] = 255;
+        const colors = new Set();
+        const rgba = pixels.data;
+        const { palette, components } = space;
+        const data = palette || raw;
+        const [g, b] = components === 3 ? [1, 2] : [0, 0];
+        for (let i = 0, k = 0; i < w * h; i++, k += 4) {
+          const j = (palette ? raw[i] : i) * components;
+          rgba[k] = data[j];
+          rgba[k + 1] = data[j + g];
+          rgba[k + 2] = data[j + b];
+          rgba[k + 3] = 255;
+          if (i % 7 === 0 && colors.size < 257) colors.add((rgba[k] << 16) | (rgba[k + 1] << 8) | rgba[k + 2]);
+        }
+        // Line art and screenshots (few colors) get blurry as JPEG: store those losslessly instead.
+        if (level !== 'strong' && colors.size <= 256 && Math.max(w, h) <= maxDim) {
+          const packed = await deflate(raw);
+          if (packed.length < obj.contents.length * 0.9) {
+            const nd = dict.clone(out.context);
+            nd.set(name('Filter'), name('FlateDecode'));
+            nd.delete(name('DecodeParms'));
+            out.context.assign(ref, PDFRawStream.of(nd, packed));
+          }
+          continue;
         }
         source = await createImageBitmap(pixels);
       }

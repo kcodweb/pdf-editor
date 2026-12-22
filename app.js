@@ -19,11 +19,11 @@ const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 const isTyping = (el) => !!(el && el.closest && el.closest('input, textarea, select, [contenteditable]'));
 
 const TOOL_HINTS = {
-  select: 'Click to select. Drag to move, drag the corner to resize, double-click text to edit. Arrows nudge · Ctrl+C/V copy & paste · Ctrl+D duplicate.',
+  select: 'Click to select. Drag to move, drag a corner to resize, double-click text to edit. Right-click for more. Arrows nudge · Ctrl+C/V copy & paste.',
   edittext: 'Click a line of text in the PDF to change it, or drag across text to select and copy it. Deleting an edited line brings the original back.',
   text: 'Click on a page to add text. Click outside or press Esc to finish.',
   draw: 'Drag on a page to draw freehand.',
-  highlight: 'Drag over an area to highlight it.',
+  highlight: 'Drag over text to highlight, underline or strike it through. Start on an empty area to highlight a box.',
   shape: 'Drag to draw. Hold Shift for straight lines at 45° steps.',
   whiteout: 'Drag over content to cover it with white. To remove text for good, use Redact or the privacy option when downloading.',
   redact: 'Drag over anything that must be removed. On download, redacted pages become images, so the hidden content is gone for good.',
@@ -62,7 +62,9 @@ const state = {
   decor: null,      // page numbers, headers, watermark (see decor.js)
   ocr: {},          // recognized text lines for scanned pages (see textlayer.js)
   tool: 'select',
-  colors: { text: '#111827', draw: '#e11d48', highlight: '#facc15', shape: '#2563eb', note: '#fde047', sign: '#1e3a8a' },
+  colors: { text: '#111827', draw: '#e11d48', highlight: '#facc15', mark: '#dc2626', shape: '#2563eb', note: '#fde047', sign: '#1e3a8a' },
+  itemStyle: { fill: null, opacity: 1 }, // for new shapes, lines and drawings
+  markKind: 'highlight', // or 'underline', 'strike'
   sizes: { text: 16, draw: 3, shape: 2 },
   textStyle: { font: 'sans', bold: false, italic: false },
   shapeKind: 'rect',
@@ -195,11 +197,18 @@ function cancelJob() {
 
 const MODALS = ['pwModal', 'sigModal', 'dlModal', 'splitModal', 'decorModal', 'imgModal', 'ocrModal', 'keysModal'];
 const inEditor = () => document.body.dataset.view === 'editor';
+let focusBefore = null; // where keyboard focus returns when a dialog closes
+const focusable = (el) => [...el.querySelectorAll('button, input, select, textarea, a[href]')].filter((x) => !x.disabled && x.offsetParent);
 function openModal(id) {
+  if (!openModalId()) focusBefore = document.activeElement;
   $(id).hidden = false;
+  $(id).querySelector('[role=dialog]')?.setAttribute('aria-modal', 'true');
+  focusable($(id))[0]?.focus({ preventScroll: true });
 }
 function closeModal(id) {
   $(id).hidden = true;
+  if (focusBefore && focusBefore.isConnected) focusBefore.focus({ preventScroll: true });
+  focusBefore = null;
 }
 const openModalId = () => MODALS.find((id) => !$(id).hidden);
 // Some dialogs need to undo things when dismissed.
@@ -212,7 +221,7 @@ function dismissModal(id) {
 
 // Fingers need bigger targets than a mouse pointer.
 const COARSE = window.matchMedia('(pointer: coarse)').matches;
-const HANDLE_PX = COARSE ? 24 : 10;
+const HANDLE_PX = COARSE ? 28 : 10;
 const HIT_PX = COARSE ? 26 : 12;
 
 const measureCtx = document.createElement('canvas').getContext('2d');
@@ -330,6 +339,8 @@ function annotBounds(a) {
     }
     case 'note':
       return { x: a.x, y: a.y, w: NOTE_SIZE, h: NOTE_SIZE };
+    case 'markup':
+      return markupBounds(a);
     default:
       return { x: a.x, y: a.y, w: a.w, h: a.h };
   }
@@ -338,6 +349,7 @@ function annotBounds(a) {
 function translateAnnot(a, orig, dx, dy) {
   if (a.angle) ({ x: dx, y: dy } = rotatePoint(dx, dy, -a.angle)); // rotated text moves in its own frame
   if (a.type === 'ink') a.points = orig.points.map(([x, y]) => [x + dx, y + dy]);
+  else if (a.type === 'markup') a.quads = orig.quads.map((q) => ({ ...q, x: q.x + dx, b: q.b + dy }));
   else if (a.type === 'line') Object.assign(a, { x1: orig.x1 + dx, y1: orig.y1 + dy, x2: orig.x2 + dx, y2: orig.y2 + dy });
   else { a.x = orig.x + dx; a.y = orig.y + dy; }
 }
@@ -419,6 +431,7 @@ function clearDocCaches() {
   inspectDocs.clear();
   imageElements.clear();
   noTextHinted.clear();
+  linesReady.clear();
 }
 
 function resetDocument(fileName) {
@@ -426,7 +439,7 @@ function resetDocument(fileName) {
   if (workspace === 'editor') startSession();
   if (!$('searchbar').hidden) closeSearch();
   state.sources.forEach((s) => s.pdf.destroy());
-  Object.assign(state, blankDocument(), { fileName });
+  Object.assign(state, blankDocument(), { fileName, tool: 'select' });
   undoStack.length = 0;
   redoStack.length = 0;
   clearDocCaches();
@@ -752,6 +765,7 @@ const coverEl = (c, angle) => svgEl('rect', { class: 'cover', x: c.x, y: c.y, wi
 function annotEl(a) {
   const wrap = svgEl('g', { 'data-aid': a.id, class: `annot annot-${a.type}` });
   if (a.angle) wrap.setAttribute('transform', `rotate(${a.angle})`);
+  if (a.opacity < 1) wrap.setAttribute('opacity', a.opacity);
   switch (a.type) {
     case 'text': {
       if (a.cover) wrap.appendChild(coverEl(a.cover));
@@ -792,12 +806,15 @@ function annotEl(a) {
       } else if (a.kind === 'redact') {
         wrap.appendChild(svgEl('rect', { ...base, fill: '#000' }));
       } else if (a.kind === 'ellipse') {
-        wrap.appendChild(svgEl('ellipse', { cx: a.x + a.w / 2, cy: a.y + a.h / 2, rx: a.w / 2, ry: a.h / 2, fill: 'none', stroke: a.color, 'stroke-width': a.width }));
+        wrap.appendChild(svgEl('ellipse', { cx: a.x + a.w / 2, cy: a.y + a.h / 2, rx: a.w / 2, ry: a.h / 2, fill: a.fill || 'none', stroke: a.color, 'stroke-width': a.width }));
       } else {
-        wrap.appendChild(svgEl('rect', { ...base, fill: 'none', stroke: a.color, 'stroke-width': a.width }));
+        wrap.appendChild(svgEl('rect', { ...base, fill: a.fill || 'none', stroke: a.color, 'stroke-width': a.width }));
       }
       break;
     }
+    case 'markup':
+      wrap.append(...markupEls(a));
+      break;
     case 'line': {
       const geo = lineGeometry(a);
       wrap.append(
@@ -850,9 +867,15 @@ function annotEl(a) {
 function drawSelection(g, a) {
   const z = state.zoom;
   const s = HANDLE_PX / z;
-  const handle = (x, y, end) => g.appendChild(svgEl('rect', {
-    class: end ? 'handle end' : 'handle', 'data-end': end, x: x - s / 2, y: y - s / 2, width: s, height: s, 'stroke-width': 1.5 / z,
-  }));
+  // A small square to see, and for fingers a bigger invisible one to grab.
+  const square = (cls, x, y, size, attrs) => g.appendChild(svgEl('rect', { class: cls, x: x - size / 2, y: y - size / 2, width: size, height: size, 'stroke-width': 1.5 / z, ...attrs }));
+  const handle = (x, y, end, corner) => {
+    const cls = `handle ${end ? 'end' : corner}`;
+    square(cls, x, y, 10 / z, { 'data-end': end, 'data-corner': corner });
+    if (!COARSE) return;
+    const out = corner ? s * 0.25 : 0; // reach outwards, so the item itself can still be dragged
+    square(`${cls} grab`, x + (corner?.includes('e') ? out : -out), y + (corner?.includes('s') ? out : -out), s, { 'data-end': end, 'data-corner': corner });
+  };
   if (a.type === 'line') {
     handle(a.x1, a.y1, '1');
     handle(a.x2, a.y2, '2');
@@ -864,7 +887,11 @@ function drawSelection(g, a) {
     class: 'sel-box', x: b.x - pad, y: b.y - pad, width: b.w + pad * 2, height: b.h + pad * 2,
     'stroke-width': 1.5 / z, 'stroke-dasharray': `${5 / z} ${3 / z}`,
   }));
-  if (a.type !== 'note') handle(b.x + b.w + pad, b.y + b.h + pad);
+  if (a.type === 'note' || a.type === 'markup') return;
+  const small = COARSE && Math.min(b.w, b.h) * z < 44; // no room for four finger-sized corners
+  for (const corner of small ? ['se'] : ['nw', 'ne', 'sw', 'se']) {
+    handle(corner.includes('e') ? b.x + b.w + pad : b.x - pad, corner.includes('s') ? b.y + b.h + pad : b.y - pad, null, corner);
+  }
 }
 
 /* ---------------- thumbnails ---------------- */
@@ -1065,29 +1092,24 @@ thumbsEl.addEventListener('dragend', () => {
 
 // Opened by the "+" between pages, in the editor's page list and the Organize tool's grid.
 let insertAt = 0;
-const insertMenu = document.createElement('div');
-insertMenu.className = 'menu insert-menu';
-insertMenu.setAttribute('role', 'menu');
-insertMenu.hidden = true;
 const insertInput = document.createElement('input');
 Object.assign(insertInput, { type: 'file', accept: 'application/pdf,.pdf,image/*', multiple: true, hidden: true });
-document.body.append(insertMenu, insertInput);
+document.body.append(insertInput);
+
+function pickInsertFiles(at) {
+  insertAt = at;
+  insertInput.click();
+}
 
 function openInsertMenu(btn) {
-  insertAt = Number(btn.dataset.insert);
+  const at = Number(btn.dataset.insert);
   const picked = inEditor() ? state.pageSel.size : 0;
-  insertMenu.innerHTML = `
-    <button type="button" role="menuitem" data-do="files">PDF or images…</button>
-    <button type="button" role="menuitem" data-do="blank">Blank page</button>
-    ${picked ? `<hr><button type="button" role="menuitem" data-do="move">Move ${picked} selected page${picked === 1 ? '' : 's'} here</button>` : ''}`;
-  insertMenu.hidden = false;
-  const r = btn.getBoundingClientRect();
-  const { offsetWidth: w, offsetHeight: h } = insertMenu;
-  insertMenu.style.left = `${clamp(r.left + r.width / 2 - w / 2, 8, Math.max(8, window.innerWidth - w - 8))}px`;
-  insertMenu.style.top = `${r.bottom + h + 8 > window.innerHeight ? Math.max(8, r.top - h - 2) : r.bottom + 2}px`;
-  insertMenu.querySelector('button').focus({ preventScroll: true });
+  showPopup([
+    { label: 'PDF or images…', run: () => pickInsertFiles(at) },
+    { label: 'Blank page', run: () => { addBlankPage(at); if (!inEditor()) renderPageGrid(); } },
+    ...(picked ? [null, { label: `Move ${picked} selected page${picked === 1 ? '' : 's'} here`, run: () => movePagesToIndex(targetPageIds(), at) }] : []),
+  ], btn);
 }
-const closeInsertMenu = () => { insertMenu.hidden = true; };
 
 // Adds files at an index, wherever the pages are being shown.
 async function insertFiles(files, at) {
@@ -1106,33 +1128,6 @@ insertInput.addEventListener('change', () => {
   insertInput.value = '';
   if (files.length) insertFiles(files, insertAt);
 });
-insertMenu.addEventListener('click', (e) => {
-  const what = e.target.closest('[data-do]')?.dataset.do;
-  if (!what) return;
-  closeInsertMenu();
-  if (what === 'files') insertInput.click();
-  else if (what === 'move') movePagesToIndex(targetPageIds(), insertAt);
-  else {
-    addBlankPage(insertAt);
-    if (!inEditor()) renderPageGrid();
-  }
-});
-insertMenu.addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-  e.preventDefault();
-  const items = [...insertMenu.querySelectorAll('button')];
-  const i = items.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
-  items[(i + items.length) % items.length].focus();
-});
-window.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || insertMenu.hidden) return;
-  e.stopPropagation();
-  closeInsertMenu();
-}, true);
-document.addEventListener('pointerdown', (e) => { if (!insertMenu.contains(e.target)) closeInsertMenu(); }, true);
-for (const list of [thumbsEl, $('siteScroll')]) list.addEventListener('scroll', closeInsertMenu);
-window.addEventListener('resize', closeInsertMenu);
-
 /* ---------------- page operations ---------------- */
 
 function rotatePages(ids, delta) {
@@ -1188,7 +1183,8 @@ function updateCurrent() {
     refreshThumbState();
     thumbsEl.children[idx]?.scrollIntoView({ block: 'nearest' });
   }
-  $('pageInfo').textContent = els.length ? `Page ${idx + 1} of ${els.length}` : '';
+  if (document.activeElement !== $('pageNum')) $('pageNum').value = idx + 1;
+  $('pageTotal').textContent = els.length;
 }
 
 let scrollQueued = false;
@@ -1274,6 +1270,7 @@ function setSelected(sel) {
 }
 
 // Which color/size the style controls edit: the selection, or the active tool's defaults.
+const colorKey = () => (state.tool === 'highlight' && state.markKind !== 'highlight' ? 'mark' : state.tool);
 function styleTarget() {
   const a = selectedAnnot();
   if (a) {
@@ -1284,7 +1281,7 @@ function styleTarget() {
     return { annot: a, color: noColor ? null : a.color, size: sizeProp ? a[sizeProp] : null, sizeProp, label: a.type === 'text' ? 'Font size' : 'Stroke' };
   }
   const t = state.tool;
-  return { annot: null, color: state.colors[t] ?? null, size: state.sizes[t] ?? null, label: t === 'text' ? 'Font size' : 'Stroke' };
+  return { annot: null, color: state.colors[colorKey()] ?? null, size: state.sizes[t] ?? null, label: t === 'text' ? 'Font size' : 'Stroke' };
 }
 
 // Text being typed, selected text, or the text tool's defaults.
@@ -1298,7 +1295,6 @@ function textStyleTarget() {
 function updateStyleControls() {
   const t = styleTarget();
   const color = $('color');
-  color.disabled = t.color == null;
   if (t.color != null) color.value = t.color;
   $('sizeField').hidden = t.size == null;
   if (t.size != null) {
@@ -1314,12 +1310,21 @@ function updateStyleControls() {
   }
   $('shapeKinds').hidden = state.tool !== 'shape';
   document.querySelectorAll('[data-shape]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.shape === state.shapeKind)));
+  $('markKinds').hidden = state.tool !== 'highlight';
+  document.querySelectorAll('[data-mark]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mark === state.markKind)));
+  const sel = selectedAnnot();
+  const style = sel || state.itemStyle;
+  $('fillField').hidden = !(sel ? canFill(sel) : state.tool === 'shape' && ['rect', 'ellipse'].includes(state.shapeKind));
+  $('fillOn').checked = !!style.fill;
+  if (style.fill) $('fillColor').value = style.fill;
+  $('opacityField').hidden = !(sel ? canFade(sel) : ['shape', 'draw'].includes(state.tool));
+  $('opacity').value = String(Math.round((style.opacity ?? 1) * 100));
   $('stampOptions').hidden = state.tool !== 'stamp';
   $('stampKind').value = state.stampKind;
   $('stampText').hidden = state.stampKind !== 'custom';
   $('selActions').hidden = !state.selected;
-  const hasControls = !$('selActions').hidden || !$('textStyle').hidden || !$('shapeKinds').hidden || !$('stampOptions').hidden
-    || !$('color').disabled || !$('sizeField').hidden;
+  $('colorField').hidden = t.color == null;
+  const hasControls = [...$('contextbar').querySelectorAll(':scope > .group:not(.style), .style > *')].some((el) => !el.hidden);
   $('contextbar').classList.toggle('empty', !hasControls);
 }
 
@@ -1347,8 +1352,8 @@ $('color').addEventListener('input', (e) => {
     if (!styleSnap) styleSnap = snapshot();
     t.annot.color = e.target.value;
     renderOverlay(findPage(state.selected.pageId));
-  } else if (state.tool in state.colors) {
-    state.colors[state.tool] = e.target.value;
+  } else if (colorKey() in state.colors) {
+    state.colors[colorKey()] = e.target.value;
   }
 });
 $('size').addEventListener('input', (e) => {
@@ -1398,17 +1403,17 @@ function updateUI() {
   const has = state.pages.length > 0;
   document.body.classList.toggle('has-doc', has);
   $('empty').hidden = has;
-  for (const id of ['btnMerge', 'btnBlank', 'btnDownload', 'btnZoomIn', 'btnZoomOut', 'btnFit', 'btnFind']) $(id).disabled = !has;
+  for (const id of ['btnMerge', 'btnPrint', 'btnDownload', 'btnZoomIn', 'btnZoomOut', 'btnFit', 'btnFind']) $(id).disabled = !has;
   $('btnUndo').disabled = !undoStack.length;
   $('btnRedo').disabled = !redoStack.length;
-  $('btnDelete').disabled = !state.selected;
-  $('btnDuplicate').disabled = !state.selected;
   $('zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
   document.querySelectorAll('.tool').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
   document.querySelectorAll('[data-needs-doc]').forEach((b) => { b.disabled = !has; });
   viewer.className = `viewer tool-${state.tool}`;
   if (!document.body.classList.contains('busy')) $('hint').textContent = has ? TOOL_HINTS[state.tool] : '';
-  if (!has) $('pageInfo').textContent = '';
+  $('pageInfo').hidden = !has;
+  if (document.activeElement !== $('docName')) $('docName').value = state.fileName;
+  if (inEditor()) document.title = has ? `${state.fileName} — PDF Worker` : 'PDF Editor — PDF Worker';
   updateStyleControls();
 }
 
@@ -1436,7 +1441,7 @@ function onPagePointerDown(e) {
     const sel = selectedAnnot();
     if (handleEl && sel) {
       const mode = handleEl.dataset.end ? 'endpoint' : 'resize';
-      drag = { mode, end: handleEl.dataset.end, svg, p, a: sel, start: pt, orig: structuredClone(sel), ob: annotBounds(sel), snap: snapshot(), moved: false };
+      drag = { mode, end: handleEl.dataset.end, corner: handleEl.dataset.corner, svg, p, a: sel, start: pt, orig: structuredClone(sel), ob: annotBounds(sel), snap: snapshot(), moved: false };
     } else if (hit) {
       setSelected({ pageId: p.id, annotId: hit.id });
       drag = { mode: 'move', svg, p, a: hit, start: raw, orig: structuredClone(hit), snap: snapshot(), moved: false };
@@ -1454,9 +1459,15 @@ function onPagePointerDown(e) {
     return;
   } else if (tool === 'draw') {
     const snap = snapshot();
-    const a = { id: uid(), type: 'ink', points: [[pt.x, pt.y]], width: state.sizes.draw, color: state.colors.draw };
+    const a = { id: uid(), type: 'ink', points: [[pt.x, pt.y]], width: state.sizes.draw, color: state.colors.draw, opacity: state.itemStyle.opacity };
     p.annots.push(a);
     drag = { mode: 'draw', svg, p, a, snap };
+  } else if (tool === 'highlight' && (state.markKind !== 'highlight' || caretAt(p, pt, true))) {
+    const from = caretAt(p, pt, true);
+    if (!from) { toast(linesNow(p).length ? 'Start on a line of text.' : 'This page has no text to mark. For scans, run More → Recognize text (OCR) first.'); return; }
+    const snap = snapshot();
+    const a = { id: uid(), type: 'markup', kind: state.markKind, color: state.colors[colorKey()], quads: [] };
+    drag = { mode: 'markup', svg, p, a, from, snap };
   } else if (tool in RECT_KINDS) {
     const snap = snapshot();
     const a = { id: uid(), type: 'rect', kind: RECT_KINDS[tool], x: pt.x, y: pt.y, w: 0, h: 0 };
@@ -1466,10 +1477,10 @@ function onPagePointerDown(e) {
   } else if (tool === 'shape') {
     const snap = snapshot();
     const kind = state.shapeKind;
-    const common = { id: uid(), width: state.sizes.shape, color: state.colors.shape };
+    const common = { id: uid(), width: state.sizes.shape, color: state.colors.shape, opacity: state.itemStyle.opacity };
     const a = kind === 'line' || kind === 'arrow'
       ? { ...common, type: 'line', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, arrow: kind === 'arrow' }
-      : { ...common, type: 'rect', kind: kind === 'ellipse' ? 'ellipse' : 'outline', x: pt.x, y: pt.y, w: 0, h: 0 };
+      : { ...common, type: 'rect', kind: kind === 'ellipse' ? 'ellipse' : 'outline', fill: state.itemStyle.fill, x: pt.x, y: pt.y, w: 0, h: 0 };
     p.annots.push(a);
     drag = { mode: a.type === 'line' ? 'line' : 'rect', svg, p, a, start: pt, snap };
   } else if (tool === 'note') {
@@ -1531,26 +1542,7 @@ window.addEventListener('pointermove', (e) => {
       break;
     }
     case 'resize': {
-      const { a, orig, ob } = drag;
-      const dx = pt.x - drag.start.x;
-      const dy = pt.y - drag.start.y;
-      if (a.type === 'rect' || a.type === 'image' || a.type === 'stamp') {
-        let w = Math.max(4, orig.w + dx);
-        let h = Math.max(4, orig.h + dy);
-        if ((a.type === 'image' || a.type === 'stamp') && !e.shiftKey) {
-          const ratio = orig.w / orig.h;
-          if (w / h > ratio) h = w / ratio; else w = h * ratio;
-        }
-        a.w = w;
-        a.h = h;
-      } else if (a.type === 'text') {
-        a.size = clamp(orig.size * Math.max(0.05, (ob.w + dx) / ob.w), 4, 300);
-      } else if (a.type === 'ink') {
-        let sx = Math.max(0.05, (ob.w + dx) / ob.w);
-        let sy = Math.max(0.05, (ob.h + dy) / ob.h);
-        if (!e.shiftKey) sx = sy = Math.max(sx, sy);
-        a.points = orig.points.map(([x, y]) => [ob.x + (x - ob.x) * sx, ob.y + (y - ob.y) * sy]);
-      }
+      resizeAnnot(drag.a, drag.orig, drag.ob, drag.corner, pt.x - drag.start.x, pt.y - drag.start.y, e.shiftKey);
       drag.moved = true;
       break;
     }
@@ -1572,6 +1564,13 @@ window.addEventListener('pointermove', (e) => {
     case 'draw':
       drag.a.points.push([pt.x, pt.y]);
       break;
+    case 'markup': {
+      const to = caretAt(p, pt);
+      drag.a.quads = to ? markupQuads(p, drag.from, to) : [];
+      if (drag.a.quads.length && !p.annots.includes(drag.a)) p.annots.push(drag.a);
+      if (!drag.a.quads.length) p.annots = p.annots.filter((x) => x !== drag.a);
+      break;
+    }
     case 'rect': {
       const s = drag.start;
       Object.assign(drag.a, { x: Math.min(s.x, pt.x), y: Math.min(s.y, pt.y), w: Math.abs(pt.x - s.x), h: Math.abs(pt.y - s.y) });
@@ -1594,6 +1593,8 @@ function endDrag() {
       d.a.points.push([x + 0.01, y]);
     }
     pushHistory(d.snap);
+  } else if (d.mode === 'markup') {
+    if (d.a.quads.length) pushHistory(d.snap);
   } else if (d.mode === 'rect') {
     if (d.a.w * state.zoom < 4 || d.a.h * state.zoom < 4) drop();
     else pushHistory(d.snap);
@@ -1951,6 +1952,7 @@ const MENU_ACTIONS = {
   open: () => openPicker(),
   add: () => { $('fileMerge').value = ''; $('fileMerge').click(); },
   blank: () => addBlankPage(),
+  print: () => printDocument(),
   close: () => closeDocument(),
   theme: () => cycleTheme(),
 };
@@ -2010,14 +2012,11 @@ $('filePdf').addEventListener('change', (e) => { if (e.target.files.length) open
 $('btnMerge').addEventListener('click', () => { $('fileMerge').value = ''; $('fileMerge').click(); });
 $('fileMerge').addEventListener('change', (e) => { if (e.target.files.length) openFiles([...e.target.files], false); });
 $('fileImages').addEventListener('change', (e) => { if (e.target.files.length) openFiles([...e.target.files], !state.pages.length); });
-$('btnBlank').addEventListener('click', () => addBlankPage());
 $('btnBlank2').addEventListener('click', () => addBlankPage());
 $('btnUndo').addEventListener('click', undo);
 $('btnRedo').addEventListener('click', redo);
 $('btnDelete').addEventListener('click', deleteSelected);
 $('btnDuplicate').addEventListener('click', duplicateSelected);
-$('btnDuplicateM').addEventListener('click', duplicateSelected);
-$('btnDeleteM').addEventListener('click', deleteSelected);
 $('btnZoomIn').addEventListener('click', () => setZoom(state.zoom * 1.2));
 $('btnZoomOut').addEventListener('click', () => setZoom(state.zoom / 1.2));
 $('btnFit').addEventListener('click', fitWidth);
@@ -2052,11 +2051,30 @@ viewer.addEventListener('pointerdown', (e) => {
 });
 
 const TOOL_KEYS = { v: 'select', e: 'edittext', t: 'text', d: 'draw', h: 'highlight', r: 'shape', w: 'whiteout', x: 'redact', n: 'note', m: 'stamp', i: 'image', s: 'sign' };
+const SCROLL_KEYS = {
+  PageDown: () => viewer.scrollBy({ top: viewer.clientHeight * 0.9 }),
+  PageUp: () => viewer.scrollBy({ top: -viewer.clientHeight * 0.9 }),
+  Home: () => goToPage(1),
+  End: () => goToPage(state.pages.length),
+  ArrowDown: () => viewer.scrollBy({ top: 60 }),
+  ArrowUp: () => viewer.scrollBy({ top: -60 }),
+  ArrowRight: () => goToPage(state.current + 2),
+  ArrowLeft: () => goToPage(state.current),
+};
 const NUDGE_KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 document.addEventListener('keydown', (e) => {
   const modal = openModalId();
   if (modal) {
     if (e.key === 'Escape') dismissModal(modal);
+    if (e.key === 'Tab') {
+      // Keep keyboard focus inside the dialog.
+      const items = focusable($(modal));
+      const edge = e.shiftKey ? items[0] : items[items.length - 1];
+      if (document.activeElement === edge || !$(modal).contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? items[items.length - 1] : items[0])?.focus();
+      }
+    }
     return;
   }
   if (!inEditor()) return; // tool pages have no editor shortcuts
@@ -2065,6 +2083,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('moreMenu').hidden) { toggleMenu(false); return; }
   if (mod && key === 's') { e.preventDefault(); openDownloadDialog(); return; }
   if (mod && key === 'f') { e.preventDefault(); openSearch(); return; }
+  if (mod && key === 'p' && state.pages.length && !NATIVE_APP) { e.preventDefault(); printDocument(); return; }
   if (isTyping(e.target)) return;
 
   if (mod && key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
@@ -2086,6 +2105,10 @@ document.addEventListener('keydown', (e) => {
     if (!$('searchbar').hidden) closeSearch();
     setSelected(null);
     if (state.tool !== 'select') setTool('select');
+  }
+  else if (SCROLL_KEYS[e.key] && !mod && state.pages.length) {
+    e.preventDefault();
+    SCROLL_KEYS[e.key]();
   }
   else if (e.key === '?') openModal('keysModal');
   else if (!mod && !e.altKey && state.pages.length) {
@@ -2170,5 +2193,6 @@ initOcr();
 initDecor();
 updateUI();
 initTouch();
+initAnnotTools();
 initSession();
 initHub();

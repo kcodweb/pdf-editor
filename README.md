@@ -18,12 +18,17 @@ Free PDF tools that run entirely in your browser. Files are processed on your ow
 | Crop PDF | | | Compare PDF | |
 | Pages per sheet | | | Edit PDF properties | |
 
-Batch mode (many files in, one ZIP out) works with compress, PDF → JPG, PDF → Word, PDF → Text, protect, grayscale and pages per sheet.
+Batch mode (many files in, one ZIP out) works with Word → PDF, Excel → PDF, compress, PDF → JPG, PDF → Word, PDF → Text, protect, grayscale and pages per sheet.
 
 ### The editor
 
 - Edit the PDF's existing text, reusing the original font when it has the characters you type. Rotated text (90°/180°/270°) can be edited too.
-- Add text, drawings, highlights, shapes, stamps, images, signatures and comments.
+- Add text, drawings, shapes (with fill and opacity), stamps, images, comments, and signatures (draw, type or upload a photo).
+- Highlight, underline or strike through text by dragging over it.
+- Right-click an item or page for more: bring to front, put on every page, rotate, insert, delete.
+- Autosave: a refresh, crash or closed tab doesn't lose your work, and tools never replace the document open in the editor.
+- Print, go to a page, rename the file.
+- Bookmarks and links between pages are kept.
 - Use white-out, or real redaction that removes the content for good.
 - Reorder, rotate, duplicate and delete pages. Use the + between two pages (or drop a file there) to insert another PDF, images or a blank page.
 - Fill forms, run OCR on scans, and find text.
@@ -54,6 +59,8 @@ The libraries are kept in `vendor/`. Fonts in `fonts/` are open-licensed (Noto, 
 | `index.html`, `styles.css` | Page markup and styles (home, tools and editor) |
 | `hub.js` | Tool catalog, routing and the single-tool screens |
 | `app.js` | Editor: state, rendering, tools, undo, zoom, theme |
+| `annotools.js` | Pop-up menus, text markup, resizing, arranging, printing |
+| `session.js` | Autosave and restore; keeps the editor's document apart from the tools' |
 | `touch.js` | Touch gestures |
 | `textlayer.js` | Reading existing text, edit text, search, OCR |
 | `export.js` | Building the final PDF, split, images, compression |
@@ -104,4 +111,6 @@ Then open `android/` in Android Studio.
 
 ## Privacy
 
-Everything happens on your device. The only network requests are for the app's own files, plus the OCR engine and language data (from jsDelivr) the first time you run OCR.
+Everything happens on your device; your files are never uploaded. Network requests are only for the app's own files, plus the OCR engine and language data (jsDelivr) the first time you run OCR, and pdf.js's character maps and standard fonts (cdnjs) for PDFs that need them.
+
+The document open in the editor is autosaved in the browser's own storage (IndexedDB) for 7 days. **More → Close file** deletes that copy. Documents opened with a password are never stored.

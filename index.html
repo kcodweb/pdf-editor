@@ -76,7 +76,7 @@
         <p>Most online PDF tools upload your documents to their servers. PDF Worker does the work inside your browser instead, so contracts, IDs and medical records stay on your computer or phone. It merges, splits, compresses and converts PDFs, edits existing text, fills forms, adds signatures, recognizes text in scans, redacts sensitive information and more.</p>
         <h3>Questions and answers</h3>
         <dl>
-          <dt>Are my files uploaded?</dt><dd>No. Everything is processed on your own device and never sent to a server.</dd>
+          <dt>Are my files uploaded?</dt><dd>No. Everything is processed on your own device and never sent to a server. The editor keeps a copy of the open document in this browser for 7 days, so you can pick up where you left off; More → Close file deletes it.</dd>
           <dt>Is it really free?</dt><dd>Yes – no account, no watermark, no limits.</dd>
           <dt>Does it work offline or on my phone?</dt><dd>Once loaded, most tools work offline. It works in mobile browsers, and there's an Android app.</dd>
         </dl>
@@ -120,7 +120,7 @@
             <button type="button" class="btn big" id="tvEditResult">Open in editor</button>
             <button type="button" class="btn big native-only" id="tvShare">Share</button>
           </div>
-          <button type="button" class="btn link" id="tvAgain">Start over</button>
+          <div class="btn-row center"><button type="button" class="btn link" id="tvChange">← Change options</button><button type="button" class="btn link" id="tvAgain">Start over</button></div>
           <div class="tv-next-wrap" id="tvNextWrap">
             <div class="muted small">Continue with</div>
             <div class="tv-next" id="tvNext"></div>
@@ -141,6 +141,7 @@
 
 <div class="editor-view" id="editorView">
 <header class="topbar">
+  <div class="bar-main">
   <a class="brand" href="#/" title="All PDF tools">
     <svg viewBox="0 0 24 24" class="logo"><path d="M6 2h8l5 5v15H6z"/><path d="M14 2v5h5M9 13h7M9 17h5"/></svg>
     <span>PDF Worker</span>
@@ -150,15 +151,15 @@
   <div class="group file-group">
     <button id="btnOpen" class="btn file-btn" title="Open a PDF or images (Ctrl+O)">Open</button>
     <button id="btnMerge" class="btn file-btn" title="Add PDFs or images at the end (use + in the page list to insert between pages)">Add files</button>
-    <button id="btnBlank" class="btn file-btn" title="Insert a blank page after the current page">Blank page</button>
     <div class="menu-wrap">
       <button id="btnMore" class="btn" aria-haspopup="menu" aria-expanded="false" aria-label="More"><span class="btn-label">More</span>
         <svg viewBox="0 0 24 24" class="chev"><path d="M6 9l6 6 6-6"/></svg><svg viewBox="0 0 24 24" class="kebab"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></svg></button>
       <div class="menu" id="moreMenu" role="menu" hidden>
         <button role="menuitem" class="mobile-only" data-menu="open">Open a file…</button>
         <button role="menuitem" class="mobile-only" data-menu="add" data-needs-doc>Add files…</button>
-        <button role="menuitem" class="mobile-only" data-menu="blank" data-needs-doc>Insert blank page</button>
-        <hr class="mobile-only">
+        <button role="menuitem" data-menu="blank" data-needs-doc>Insert blank page</button>
+        <button role="menuitem" class="web-only" data-menu="print" data-needs-doc>Print…<kbd>Ctrl+P</kbd></button>
+        <hr>
         <button role="menuitem" data-menu="find" data-needs-doc>Find text<kbd>Ctrl+F</kbd></button>
         <button role="menuitem" data-menu="ocr" data-needs-doc>Recognize text in scans (OCR)…</button>
         <button role="menuitem" data-menu="decor" data-needs-doc>Page numbers, headers &amp; watermark…</button>
@@ -174,6 +175,27 @@
     </div>
   </div>
 
+
+  <input id="docName" class="doc-name" aria-label="File name" title="File name (click to rename)" spellcheck="false" maxlength="120">
+  <div class="spacer"></div>
+  <div class="group">
+    <button id="btnUndo" class="icon-btn" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3"/></svg></button>
+    <button id="btnRedo" class="icon-btn" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H9a5 5 0 000 10h3"/></svg></button>
+  </div>
+
+  <div class="group zoom">
+    <button id="btnFind" class="icon-btn" title="Find text (Ctrl+F)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg></button>
+    <button id="btnZoomOut" class="icon-btn" title="Zoom out (-)">&minus;</button>
+    <button id="btnFit" class="zoom-label" title="Fit width"><span id="zoomLabel">125%</span></button>
+    <button id="btnZoomIn" class="icon-btn" title="Zoom in (+)">+</button>
+  </div>
+
+  <button id="btnPrint" class="icon-btn web-only desktop-only" title="Print (Ctrl+P)" aria-label="Print"><svg viewBox="0 0 24 24"><path d="M7 8V3h10v5M7 17H4V9h16v8h-3"/><rect x="7" y="14" width="10" height="7"/></svg></button>
+  <button id="btnDownload" class="btn primary" title="Download edited PDF (Ctrl+S)">
+    <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span class="btn-label">Download</span>
+  </button>
+  </div>
+  <div class="bar-tools">
   <div class="group tools" id="tools">
     <button class="tool active" data-tool="select" title="Select &amp; move (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-3 6z"/></svg><span>Select</span></button>
     <button class="tool" data-tool="edittext" title="Edit existing text (E)"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg><span>Edit text</span></button>
@@ -206,6 +228,12 @@
     <button id="btnItalic" class="icon-btn toggle" title="Italic (Ctrl+I)" aria-pressed="false"><i>I</i></button>
   </div>
 
+  <div class="group" id="markKinds" hidden>
+    <button class="icon-btn toggle" data-mark="highlight" title="Highlight" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="1" fill="#fde047" stroke="none"/><path d="M8 17l4-10 4 10M9.5 13.5h5"/></svg></button>
+    <button class="icon-btn toggle" data-mark="underline" title="Underline" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 4v7a5 5 0 0010 0V4M5 20h14"/></svg></button>
+    <button class="icon-btn toggle" data-mark="strike" title="Strikethrough" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 12h16M16.5 7.5C16 5.5 14 4.5 12 4.5c-2.5 0-4.5 1.2-4.5 3.4 0 1.6 1 2.6 2.6 3.2M7.5 16c.4 2.2 2.4 3.5 4.7 3.5 2.6 0 4.6-1.3 4.6-3.6 0-.7-.2-1.3-.5-1.8"/></svg></button>
+  </div>
+
   <div class="group" id="shapeKinds" hidden>
     <button class="icon-btn toggle" data-shape="rect" title="Box" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"/></svg></button>
     <button class="icon-btn toggle" data-shape="ellipse" title="Circle / ellipse" aria-pressed="false"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg></button>
@@ -228,33 +256,18 @@
   </div>
 
   <div class="group style">
-    <label class="field" title="Color"><input type="color" id="color" value="#e11d48"></label>
-    <label class="field" id="sizeField"><span id="sizeLabel">Size</span><input type="number" id="size" min="1" max="300" value="3"></label>
+    <label class="field" id="colorField" title="Color"><input type="color" id="color" value="#e11d48" aria-label="Color"></label>
+    <span class="field" id="fillField" title="Fill the shape with a color"><label class="fill-check"><input type="checkbox" id="fillOn"> Fill</label><input type="color" id="fillColor" value="#fde68a" aria-label="Fill color"></span>
+    <label class="field" id="sizeField" title="Size"><span id="sizeLabel">Size</span><input type="number" id="size" min="1" max="300" value="3"></label>
+    <label class="field" id="opacityField" title="Opacity"><span class="opacity-label">Opacity</span><select id="opacity"><option value="100">100%</option><option value="75">75%</option><option value="50">50%</option><option value="25">25%</option></select></label>
   </div>
-  <div class="group mobile-only" id="selActions" hidden>
-    <button class="icon-btn" id="btnDuplicateM" title="Duplicate"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/></svg></button>
-    <button class="icon-btn danger" id="btnDeleteM" title="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+  <div class="group" id="selActions" hidden>
+    <button class="icon-btn" id="btnDuplicate" title="Duplicate (Ctrl+D)" aria-label="Duplicate"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/></svg></button>
+    <button class="icon-btn danger" id="btnDelete" title="Delete (Del)" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+    <button class="icon-btn" id="btnItemMenu" title="More actions" aria-label="More actions" aria-haspopup="menu"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></button>
   </div>
   </div><!-- /contextbar -->
-
-  <div class="group">
-    <button id="btnUndo" class="icon-btn" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3"/></svg></button>
-    <button id="btnRedo" class="icon-btn" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H9a5 5 0 000 10h3"/></svg></button>
-    <button id="btnDuplicate" class="icon-btn desktop-only" title="Duplicate selected (Ctrl+D)"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/></svg></button>
-    <button id="btnDelete" class="icon-btn desktop-only" title="Delete selected (Del)"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
   </div>
-
-  <div class="group zoom">
-    <button id="btnFind" class="icon-btn" title="Find text (Ctrl+F)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg></button>
-    <button id="btnZoomOut" class="icon-btn" title="Zoom out (-)">&minus;</button>
-    <button id="btnFit" class="zoom-label" title="Fit width"><span id="zoomLabel">125%</span></button>
-    <button id="btnZoomIn" class="icon-btn" title="Zoom in (+)">+</button>
-  </div>
-
-  <div class="spacer"></div>
-  <button id="btnDownload" class="btn primary" title="Download edited PDF (Ctrl+S)">
-    <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span class="btn-label">Download</span>
-  </button>
 </header>
 
 <div class="main">
@@ -303,7 +316,7 @@
   </div>
 </div>
 
-<footer class="statusbar"><span id="hint"></span><span id="saveState"></span><span id="pageInfo"></span></footer>
+<footer class="statusbar"><span id="hint"></span><span id="saveState"></span><label id="pageInfo" hidden>Page <input id="pageNum" inputmode="numeric" autocomplete="off" aria-label="Go to page"> of <span id="pageTotal"></span></label></footer>
 </div>
 
 <!-- Password -->
@@ -337,6 +350,7 @@
     <div class="tabs" role="tablist">
       <button class="tab active" data-sigtab="draw" role="tab">Draw</button>
       <button class="tab" data-sigtab="type" role="tab">Type</button>
+      <button class="tab" data-sigtab="upload" role="tab">Upload</button>
     </div>
     <div data-sigpane="draw">
       <canvas id="sigCanvas"></canvas>
@@ -344,6 +358,11 @@
     <div data-sigpane="type" hidden>
       <input id="sigText" class="text-input" placeholder="Type your name" maxlength="60" autocomplete="name">
       <div class="sig-preview" id="sigPreview"></div>
+    </div>
+    <div data-sigpane="upload" hidden>
+      <label class="btn sig-choose">Choose a picture of your signature<input type="file" id="sigFile" accept="image/*" hidden></label>
+      <img id="sigPhotoPreview" alt="Your signature" hidden>
+      <label class="check"><input type="checkbox" id="sigCut" checked> Remove the paper background</label>
     </div>
     <label class="check"><input type="checkbox" id="sigRemember" checked> Remember this signature on this device</label>
     <div class="modal-actions">
@@ -566,7 +585,8 @@
       <dt><kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd></dt><dd>Bold / italic text</dd>
       <dt><kbd>Shift</kbd> while dragging</dt><dd>Straight 45° lines, free image resizing</dd>
       <dt><kbd>+</kbd> <kbd>−</kbd> / <kbd>Ctrl</kbd>+scroll</dt><dd>Zoom</dd>
-      <dt><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>O</kbd></dt><dd>Download / open</dd>
+      <dt><kbd>Page Up</kbd> <kbd>Page Down</kbd> <kbd>Home</kbd> <kbd>End</kbd></dt><dd>Move through the document</dd>
+      <dt><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>P</kbd></dt><dd>Download / open / print</dd>
     </dl>
     <div class="modal-actions"><div class="spacer"></div><button class="btn primary" data-close>Close</button></div>
   </div>
@@ -599,6 +619,7 @@
 <script src="convert.js"></script>
 <script src="tools2.js"></script>
 <script src="session.js"></script>
+<script src="annotools.js"></script>
 <script src="tool-slugs.js"></script>
 <script src="hub.js"></script>
 <script src="native.js"></script>

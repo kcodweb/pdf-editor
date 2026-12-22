@@ -85,7 +85,9 @@ if (NATIVE_APP) {
   App.addListener('backButton', () => {
     const modal = openModalId();
     if (modal) { dismissModal(modal); return; }
+    if (!popup.hidden) { closePopup(); return; }
     if (!$('moreMenu').hidden) { toggleMenu(false); return; }
+    if ($('sidebar').classList.contains('open')) { toggleDrawer(false); return; }
     if (location.hash.replace(/^#\/?/, '')) {
       if (history.length > 1) history.back();
       else location.hash = '#/';

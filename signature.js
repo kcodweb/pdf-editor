@@ -8,6 +8,41 @@ let sigCtx = null;
 let sigInk = false;
 let sigLast = null;
 let sigTab = 'draw';
+let sigPhoto = null; // image chosen on the Upload tab
+
+// Turns a photo or scan of a signature into ink on a transparent background.
+async function photoSignature(file, cutPaper) {
+  const img = await decodeImage(await readAsDataURL(file));
+  const k = Math.min(1, 1400 / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.naturalWidth * k));
+  c.height = Math.max(1, Math.round(img.naturalHeight * k));
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  if (cutPaper) {
+    const px = ctx.getImageData(0, 0, c.width, c.height);
+    const d = px.data;
+    const lum = (i) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    // Paper brightness = the bright end of the picture; ink is whatever is clearly darker.
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) hist[Math.round(lum(i))]++;
+    let paper = 255;
+    for (let n = 0; paper > 60 && n < d.length / 4 / 2; paper--) n += hist[paper];
+    const clear = paper * 0.86;
+    const solid = paper * 0.6;
+    for (let i = 0; i < d.length; i += 4) d[i + 3] = Math.min(d[i + 3], 255 * clamp((clear - lum(i)) / (clear - solid), 0, 1));
+    ctx.putImageData(px, 0, 0);
+  }
+  return trimCanvas(c);
+}
+
+async function updateSigPhoto() {
+  const url = sigPhoto && await photoSignature(sigPhoto, $('sigCut').checked).catch(() => null);
+  $('sigPhotoPreview').hidden = !url;
+  if (url) $('sigPhotoPreview').src = url;
+  else if (sigPhoto) toast("That picture couldn't be used. Try a clearer photo on white paper.");
+  return url;
+}
 
 function loadSavedSignatures() {
   try {
@@ -40,7 +75,7 @@ function setSigTab(tab) {
   document.querySelectorAll('[data-sigtab]').forEach((b) => b.classList.toggle('active', b.dataset.sigtab === tab));
   document.querySelectorAll('[data-sigpane]').forEach((p) => { p.hidden = p.dataset.sigpane !== tab; });
   if (tab === 'draw') setupSigCanvas();
-  else {
+  else if (tab === 'type') {
     updateSigPreview();
     $('sigText').focus();
   }
@@ -166,19 +201,23 @@ function initSignature() {
 
   document.querySelectorAll('[data-sigtab]').forEach((b) => b.addEventListener('click', () => setSigTab(b.dataset.sigtab)));
   $('sigText').addEventListener('input', updateSigPreview);
+  $('sigFile').addEventListener('change', (e) => { if (e.target.files[0]) { sigPhoto = e.target.files[0]; updateSigPhoto(); } e.target.value = ''; });
+  $('sigCut').addEventListener('change', updateSigPhoto);
   $('sigText').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('sigOk').click(); });
 
   $('sigClear').addEventListener('click', () => {
     if (sigTab === 'draw') setupSigCanvas();
+    else if (sigTab === 'upload') { sigPhoto = null; updateSigPhoto(); }
     else { $('sigText').value = ''; updateSigPreview(); }
   });
   $('sigModal').querySelector('[data-close]').addEventListener('click', closeSignature);
   $('sigOk').addEventListener('click', async () => {
     let url = null;
     if (sigTab === 'draw') url = sigInk ? trimCanvas(canvas) : null;
+    else if (sigTab === 'upload') url = await updateSigPhoto();
     else if ($('sigText').value.trim()) url = await typedSignature($('sigText').value.trim());
     if (!url) {
-      toast(sigTab === 'draw' ? 'Draw your signature first.' : 'Type your name first.');
+      if (sigTab !== 'upload' || !sigPhoto) toast({ draw: 'Draw your signature first.', type: 'Type your name first.', upload: 'Choose a picture of your signature first.' }[sigTab]);
       return;
     }
     useSignature(url, $('sigRemember').checked);
